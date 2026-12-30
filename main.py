@@ -479,7 +479,8 @@ def risk_review(market: str = Query("india", pattern="^(india|us)$"), exchange: 
         except Exception:
             continue
     if not candidates: raise HTTPException(status_code=503, detail="Risk review data unavailable.")
-    active = candidates[:]
+    ranked = sorted(candidates, key=lambda x: x["score"], reverse=True)[:10]
+    active = ranked[:]
     weights = {}
     remaining = 1.0
     while active and remaining > 1e-8:
@@ -487,13 +488,13 @@ def risk_review(market: str = Query("india", pattern="^(india|us)$"), exchange: 
         total = sum(inv.values())
         capped = [x for x in active if remaining * inv[x["symbol"]] / total > 0.20]
         if not capped:
-            for x in active: weights[x["symbol"]] = remaining * inv[x["symbol"]] / total
+            for x in active:
+                weights[x["symbol"]] = remaining * inv[x["symbol"]] / total
             break
         for x in capped:
             weights[x["symbol"]] = 0.20
             remaining -= 0.20
             active.remove(x)
-    ranked = sorted(candidates, key=lambda x: x["score"], reverse=True)[:10]
     items = [{"symbol": x["symbol"], "weight_pct": round(weights.get(x["symbol"], 0) * 100, 2), "return_1m_pct": round(x["momentum"], 2), "volatility_pct": round(x["vol"], 2), "risk_score": round(x["score"], 1)} for x in ranked]
     return {"market": market, "items": items, "note": "Illustrative inverse-volatility weights capped at 20%, based on a limited ticker universe and historical prices. Not personalised advice; ignores correlations, taxes, fees, liquidity, goals and drawdown tolerance."}
 
