@@ -1,4 +1,9 @@
 from datetime import datetime, timezone
+import json
+import os
+import re
+import urllib.error
+import urllib.request
 from time import monotonic, sleep
 from typing import Any
 
@@ -6,6 +11,7 @@ import numpy as np
 import pandas as pd
 import yfinance as yf
 from fastapi import FastAPI, HTTPException, Query
+from pydantic import BaseModel, Field
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -499,3 +505,149 @@ def risk_review(market: str = Query("india", pattern="^(india|us)$"), exchange: 
     return {"market": market, "items": items, "note": "Illustrative inverse-volatility weights capped at 20%, based on a limited ticker universe and historical prices. Not personalised advice; ignores correlations, taxes, fees, liquidity, goals and drawdown tolerance."}
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
+
+
+class AgentMessage(BaseModel):
+    message: str = Field(min_length=2, max_length=6000)
+    symbol: str | None = Field(default=None, max_length=30)
+    market: str = Field(default="india", pattern="^(india|us|global)$")
+    history: list[dict[str, str]] = Field(default_factory=list, max_length=12)
+
+
+def agent_market_context(question: str, symbol: str | None, market: str) -> dict[str, Any]:
+    """Collect verifiable provider data; never fabricate missing values."""
+    context: dict[str, Any] = {
+        "collected_at_utc": datetime.now(timezone.utc).isoformat(),
+        "provider": "Yahoo Finance via yfinance",
+        "data_quality": "May be delayed, incomplete or unavailable; verify against exchange and issuer sources."
+    }
+    chosen = (symbol or "").strip().upper()
+    if not chosen:
+        match = re.search(r"(?<![A-Z0-9])([A-Z]{1,10}(?:\\.[A-Z]{1,3})?|\\^[A-Z0-9]{2,10}|[A-Z]{2,8}=[A-Z])(?=\\W|$)", question.upper())
+        if match:
+            candidate = match.group(1)
+            if candidate in set(US) or candidate in set(INDIA["NSE"] + INDIA["BSE"]) or candidate.startswith("^") or "=" in candidate or "." in candidate:
+                chosen = candidate
+    if chosen:
+        if market == "india" and not chosen.endswith((".NS", ".BO")) and not chosen.startswith("^"):
+            chosen += ".NS"
+        try:
+            ticker = yf.Ticker(chosen)
+            hist = ticker.history(period="1y", interval="1d", auto_adjust=True)
+            close = pd.to_numeric(hist.get("Close"), errors="coerce").dropna()
+            if len(close):
+                context["instrument"] = {
+                    "symbol": chosen,
+                    "last_available_close": round(float(close.iloc[-1]), 4),
+                    "candle_timestamp": hist.index[-1].isoformat(),
+                    "change_1d_pct": round(float((close.iloc[-1] / close.iloc[-2] - 1) * 100), 3) if len(close) > 1 else None,
+                    "change_1m_pct": round(float((close.iloc[-1] / close.iloc[-22] - 1) * 100), 3) if len(close) > 22 else None,
+                    "change_1y_pct": round(float((close.iloc[-1] / close.iloc[0] - 1) * 100), 3) if len(close) > 1 else None,
+                    "rsi14": round(rsi(close), 2) if len(close) >= 20 else None,
+                    "sma20": round(float(close.rolling(20).mean().iloc[-1]), 4) if len(close) >= 20 else None,
+                    "sma50": round(float(close.rolling(50).mean().iloc[-1]), 4) if len(close) >= 50 else None
+                }
+            info = ticker.get_info() or {}
+            context["fundamentals"] = {
+                key: info.get(key) for key in (
+                    "longName", "sector", "industry", "marketCap", "trailingPE", "forwardPE",
+                    "trailingEps", "totalRevenue", "revenueGrowth", "profitMargins",
+                    "debtToEquity", "returnOnEquity", "freeCashflow", "currency"
+                ) if info.get(key) is not None
+            }
+            news = []
+            for item in (ticker.news or [])[:8]:
+                content = item.get("content", item)
+                provider = content.get("provider", {}) or {}
+                link = (content.get("canonicalUrl", {}) or {}).get("url") or item.get("link")
+                news.append({
+                    "title": content.get("title") or item.get("title"),
+                    "publisher": provider.get("displayName") or item.get("publisher"),
+                    "url": link,
+                    "published": content.get("pubDate") or item.get("providerPublishTime")
+                })
+            context["recent_headlines"] = news
+        except Exception as exc:
+            context["instrument_data_error"] = type(exc).__name__
+    if market == "global" or not chosen:
+        benchmarks = ["^GSPC", "^IXIC", "^DJI", "^VIX", "^NSEI", "^BSESN", "GC=F", "CL=F", "USDINR=X", "BTC-USD"]
+        snapshot = []
+        for ticker_symbol in benchmarks:
+            try:
+                h = yf.Ticker(ticker_symbol).history(period="5d", interval="1d")
+                c = pd.to_numeric(h.get("Close"), errors="coerce").dropna()
+                if len(c):
+                    snapshot.append({"symbol": ticker_symbol, "last_available_close": round(float(c.iloc[-1]), 4),
+                                     "candle_timestamp": h.index[-1].isoformat(),
+                                     "change_pct": round(float((c.iloc[-1] / c.iloc[-2] - 1) * 100), 3) if len(c) > 1 else None})
+            except Exception:
+                continue
+        context["benchmark_snapshot"] = snapshot
+    try:
+        search = yf.Search(question[:180], max_results=8)
+        news_items = getattr(search, "news", []) or []
+        if news_items:
+            context["market_headlines"] = [
+                {"title": (x.get("content", x).get("title") or x.get("title")),
+                 "publisher": ((x.get("content", x).get("provider", {}) or {}).get("displayName") or x.get("publisher")),
+                 "url": ((x.get("content", x).get("canonicalUrl", {}) or {}).get("url") or x.get("link"))}
+                for x in news_items[:8]
+            ]
+    except Exception:
+        context["market_headlines"] = []
+    return context
+
+
+@app.get("/api/agent/status")
+def agent_status():
+    return {
+        "agent": "StockPilot Market Intelligence Agent",
+        "configured": bool(os.getenv("GEMINI_API_KEY")),
+        "model": os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+        "market_data": "Yahoo Finance via yfinance; delayed/unofficial",
+        "coverage": "User-requested tickers plus a small global benchmark snapshot; not full exchange coverage."
+    }
+
+
+@app.post("/api/agent/chat")
+def agent_chat(payload: AgentMessage):
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        raise HTTPException(status_code=503, detail="AI agent is implemented but not activated: add GEMINI_API_KEY in Render Environment. Google AI Studio offers a free-tier key in supported regions.")
+    context = agent_market_context(payload.message, payload.symbol, payload.market)
+    system_prompt = (
+        "You are StockPilot, a careful market-intelligence research agent covering Indian and US markets and global macro assets. "
+        "Answer the user's actual question directly. Use only the supplied market context for current numerical claims. "
+        "Never invent prices, dates, filings, headlines, events, or citations. If context lacks data, say it is unavailable and explain what source is needed. "
+        "Separate observed facts, interpretation, scenarios, and uncertainty. Explain technical and fundamental metrics in plain language. "
+        "For any buy/sell/hold question, do not issue personalised instructions or promise returns; give a balanced research framework, risks, time horizon considerations, and what could invalidate a thesis. "
+        "Mention the data provider and timestamp where relevant. Flag that Yahoo Finance data can be delayed or incomplete. "
+        "Do not claim to monitor markets continuously or have executed trades. Do not provide fabricated URLs. "
+        "Use concise headings and bullets. This is educational research, not financial advice."
+    )
+    turns = []
+    for item in payload.history[-10:]:
+        role = "model" if item.get("role") == "assistant" else "user"
+        content = str(item.get("content", ""))[:3000]
+        if content:
+            turns.append({"role": role, "parts": [{"text": content}]})
+    turns.append({"role": "user", "parts": [{"text": "Question: " + payload.message + "\\n\\nVerified market context JSON:\\n" + json.dumps(context, ensure_ascii=False, default=str) + "\\n\\nInstructions: " + system_prompt}]})
+    model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+    request_body = json.dumps({"contents": turns, "generationConfig": {"temperature": 0.25, "maxOutputTokens": 1600}}).encode("utf-8")
+    req = urllib.request.Request(
+        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}",
+        data=request_body, headers={"Content-Type": "application/json"}, method="POST"
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=45) as response:
+            result = json.loads(response.read().decode("utf-8"))
+        parts = result.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+        answer = "\\n".join(part.get("text", "") for part in parts if part.get("text"))
+        if not answer:
+            raise ValueError("Empty AI response")
+        return {"answer": answer, "context": context, "model": model, "agent": "StockPilot Market Intelligence Agent"}
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:500]
+        raise HTTPException(status_code=502, detail="AI provider error: " + detail) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="AI agent could not complete this request. Try again later.") from exc
