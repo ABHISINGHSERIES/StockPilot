@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#090e1b">
+  <title>StockPilot AI — Market Research</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="./"><span class="brand-mark">S</span><span>StockPilot <em>AI</em></span></a>
+    <span class="live-tag"><i></i> DAILY RESEARCH</span>
+  </header>
+  <main class="shell">
+    <section class="hero">
+      <div>
+        <p class="eyebrow">MARKET INTELLIGENCE · INDIA + UNITED STATES</p>
+        <h1>Make your next move<br><span>with better research.</span></h1>
+        <p class="sub">A daily stock scanner that ranks market setups, explains its signals and highlights risk.</p>
+      </div>
+      <div class="hero-note"><span class="note-icon">✳</span><div><b>Research, not predictions</b><small>Signals are indicators to investigate — never guaranteed outcomes.</small></div></div>
+    </section>
+
+    <section class="toolbar panel">
+      <div class="tabs" role="tablist" aria-label="Market">
+        <button class="tab active" data-market="india">India <small>NSE / BSE</small></button>
+        <button class="tab" data-market="us">United States <small>NASDAQ / NYSE</small></button>
+      </div>
+      <div class="actions">
+        <select id="exchange" aria-label="Indian exchange"><option value="NSE">NSE</option><option value="BSE">BSE</option></select>
+        <button id="refresh" class="primary">↻ Scan market</button>
+      </div>
+    </section>
+
+    <section class="stats">
+      <article class="stat panel"><span>Stocks scanned</span><strong id="scanned">—</strong><small>Available symbols</small></article>
+      <article class="stat panel"><span>Strongest research score</span><strong id="best">—</strong><small>Top-ranked setup</small></article>
+      <article class="stat panel"><span>Market data updated</span><strong id="updated">—</strong><small id="provider">Waiting for scan</small></article>
+    </section>
+
+    <section class="content-grid">
+      <div class="panel table-panel">
+        <div class="section-head"><div><p class="eyebrow">DAILY SCREENER</p><h2>Stocks to research</h2></div><span class="muted" id="count-label">—</span></div>
+        <div id="status" class="status">Connecting to market data…</div>
+        <div class="table-wrap">
+          <table><thead><tr><th>Stock</th><th>Last price</th><th>1D</th><th>1M</th><th>RSI</th><th>Score</th><th>View</th></tr></thead><tbody id="stocks"></tbody></table>
+        </div>
+        <p class="footnote">Sorted by an educational technical score. This is not a recommendation to buy or sell.</p>
+      </div>
+      <aside class="panel detail-panel">
+        <p class="eyebrow">STOCK BREAKDOWN</p>
+        <h2 id="detail-title">Select a stock</h2>
+        <p class="muted" id="detail-sub">Choose a row to see what is driving its score.</p>
+        <div class="score-ring" id="score-ring"><strong id="detail-score">—</strong><small>RESEARCH SCORE</small></div>
+        <div class="metrics">
+          <div><span>20-day average</span><b id="d-sma20">—</b></div>
+          <div><span>50-day average</span><b id="d-sma50">—</b></div>
+          <div><span>MACD trend</span><b id="d-macd">—</b></div>
+          <div><span>Volume vs avg.</span><b id="d-volume">—</b></div>
+          <div><span>Annualized volatility</span><b id="d-vol">—</b></div>
+        </div>
+        <h3>Positive signals</h3><ul id="reasons" class="insights"><li class="muted">No stock selected.</li></ul>
+        <h3>Risk flags</h3><ul id="risks" class="insights risk"><li class="muted">No stock selected.</li></ul>
+      </aside>
+    </section>
+
+    <section class="panel search-panel">
+      <div class="section-head"><div><p class="eyebrow">LOOK UP ANY TICKER</p><h2>Search a stock</h2></div></div>
+      <div class="search-row"><input id="stock-query" type="search" placeholder="Try RELIANCE, TCS, AAPL or MSFT"><button id="search-btn" class="primary">Search</button></div>
+      <div id="search-results" class="search-results"></div>
+      <div class="chart-head"><h3 id="research-title">Stock research</h3><div><button class="chart-tab active" data-interval="5m">5 min</button><button class="chart-tab" data-interval="15m">15 min</button></div></div>
+      <div id="chart-note" class="muted">Search for a stock to load intraday candles.</div><canvas id="price-chart" height="180"></canvas>
+      <div class="research-grid"><div><h3>Fundamentals</h3><div id="fundamentals" class="research-box">Search a stock to load company metrics.</div></div><div><h3>Latest news & headline tone</h3><div id="news" class="research-box">Search a stock to load headlines.</div></div></div>
+    </section>
+    <section class="disclaimer panel"><b>Important:</b> StockPilot is an educational research tool, not investment advice. Market data is sourced from Yahoo Finance through yfinance and may be delayed, incomplete or unavailable. Always verify prices and company information independently. A high score does not mean a stock will rise. Consider your goals, time horizon and ability to bear losses before investing.</section>
+    <footer>STOCKPILOT AI <span>·</span> Built for thoughtful market research</footer>
+  </main>
+</body>
+</html>
