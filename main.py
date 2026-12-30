@@ -526,10 +526,10 @@ def agent_market_context(question: str, symbol: str | None, market: str) -> dict
         match = re.search(r"(?<![A-Z0-9])([A-Z]{1,10}(?:\.[A-Z]{1,3})?|\\^[A-Z0-9]{2,10}|[A-Z]{2,8}=[A-Z])(?=\W|$)", question.upper())
         if match:
             candidate = match.group(1)
-            if candidate in set(US) or candidate in set(INDIA["NSE"] + INDIA["BSE"]) or candidate.startswith("^") or "=" in candidate or "." in candidate:
+            if candidate in set(US) or candidate in {x.replace(".NS", "").replace(".BO", "") for x in INDIA["NSE"] + INDIA["BSE"]} or candidate in set(INDIA["NSE"] + INDIA["BSE"]) or candidate.startswith("^") or "=" in candidate or "." in candidate:
                 chosen = candidate
     if chosen:
-        if market == "india" and not chosen.endswith((".NS", ".BO")) and not chosen.startswith("^"):
+        if market == "india" and chosen not in US and not chosen.endswith((".NS", ".BO")) and not chosen.startswith("^"):
             chosen += ".NS"
         try:
             ticker = yf.Ticker(chosen)
