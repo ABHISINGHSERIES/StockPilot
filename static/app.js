@@ -269,5 +269,5 @@ async function askAgent(){
 $("agent-send").addEventListener("click",askAgent);
 $("agent-question").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();askAgent();}});
 checkAgentStatus();
-\nrestoreAuth();
+restoreAuth();
 
