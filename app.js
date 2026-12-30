@@ -1,6 +1,8 @@
 let market = "india";
 let rows = [];
 const API_BASE = "https://stockpilot-ai-2pwy.onrender.com";
+let selectedSymbol = "";
+let chartInterval = "5m";
 const $ = (id) => document.getElementById(id);
 const fmt = (n) => Number(n).toLocaleString(undefined, {maximumFractionDigits: 2});
 const pct = (n) => (n > 0 ? "+" : "") + Number(n).toFixed(2) + "%";
@@ -103,3 +105,63 @@ document.querySelectorAll(".tab").forEach(button => {
 $("refresh").addEventListener("click", () => loadMarket(true));
 $("exchange").addEventListener("change", () => { rows = []; loadMarket(); });
 loadMarket();
+
+async function api(path) {
+  const response = await fetch(API_BASE + path, {cache:"no-store"});
+  const data = await response.json().catch(()=>({}));
+  if (!response.ok) throw new Error(data.detail || "Request failed");
+  return data;
+}
+async function searchStock() {
+  const q = $("stock-query").value.trim();
+  if (!q) return;
+  $("search-btn").disabled = true;
+  $("search-results").textContent = "Searching…";
+  try {
+    const data = await api("/api/search?q=" + encodeURIComponent(q) + "&market=" + market + "&exchange=" + $("exchange").value);
+    if (!data.results.length) { $("search-results").textContent = "No matching ticker found. Try a ticker symbol."; return; }
+    $("search-results").innerHTML = data.results.map(x => '<button class="result-chip" data-symbol="' + x.symbol + '">' + x.name + ' · ' + x.symbol + '</button>').join("");
+    document.querySelectorAll(".result-chip").forEach(b=>b.addEventListener("click",()=>loadResearch(b.dataset.symbol)));
+    if (data.results.length === 1) loadResearch(data.results[0].symbol);
+  } catch(e) { $("search-results").textContent = e.message; }
+  finally { $("search-btn").disabled = false; }
+}
+async function loadResearch(symbol) {
+  selectedSymbol = symbol;
+  $("research-title").textContent = symbol + " research";
+  $("chart-note").textContent = "Loading " + chartInterval + " candles…";
+  $("fundamentals").textContent = "Loading fundamentals…";
+  $("news").textContent = "Loading news…";
+  try {
+    const [chart, fundamentals, news] = await Promise.all([
+      api("/api/chart?symbol="+encodeURIComponent(symbol)+"&interval="+chartInterval),
+      api("/api/fundamentals?symbol="+encodeURIComponent(symbol)),
+      api("/api/news?symbol="+encodeURIComponent(symbol))
+    ]);
+    drawChart(chart.points);
+    $("chart-note").textContent = chart.data_note;
+    const f=fundamentals.fundamentals;
+    const money=v=>v==null?"N/A":Number(v).toLocaleString(undefined,{maximumFractionDigits:2});
+    $("fundamentals").innerHTML = Object.entries({
+      Sector:f.sector, Industry:f.industry, "Market cap":money(f.market_cap), "P/E (TTM)":money(f.pe_trailing),
+      "Forward P/E":money(f.pe_forward), EPS:money(f.eps), Revenue:money(f.revenue),
+      "Revenue growth":f.revenue_growth==null?"N/A":(f.revenue_growth*100).toFixed(1)+"%",
+      "Profit margin":f.profit_margin==null?"N/A":(f.profit_margin*100).toFixed(1)+"%",
+      "Debt / equity":money(f.debt_to_equity), "Return on equity":f.return_on_equity==null?"N/A":(f.return_on_equity*100).toFixed(1)+"%"
+    }).map(([k,v])=>'<div><span>'+k+'</span><b>'+v+'</b></div>').join("") + '<small>'+fundamentals.data_note+'</small>';
+    $("news").innerHTML = news.news.length ? news.news.map(n=>'<article><b>'+n.title+'</b><small>'+n.publisher+' · '+n.sentiment+'</small>'+(n.url?'<a href="'+n.url+'" target="_blank" rel="noopener">Read story ↗</a>':'')+'</article>').join("") : "No headlines returned.";
+  } catch(e) { $("chart-note").textContent=e.message; $("fundamentals").textContent=e.message; $("news").textContent=e.message; }
+}
+function drawChart(points) {
+  const c=$("price-chart"), ctx=c.getContext("2d"), w=c.clientWidth||600, h=180, dpr=window.devicePixelRatio||1;
+  c.width=w*dpr; c.height=h*dpr; ctx.scale(dpr,dpr); ctx.clearRect(0,0,w,h);
+  if(!points.length){ctx.fillText("No intraday candles returned",12,25);return;}
+  const vals=points.map(p=>p.close), min=Math.min(...vals), max=Math.max(...vals), span=max-min||1;
+  ctx.strokeStyle="#61e0d0";ctx.lineWidth=2;ctx.beginPath();
+  vals.forEach((v,i)=>{const x=10+i*(w-20)/Math.max(1,vals.length-1),y=h-12-(v-min)/span*(h-28);i?ctx.lineTo(x,y):ctx.moveTo(x,y);});ctx.stroke();
+  ctx.fillStyle="#8fa0b8";ctx.font="11px sans-serif";ctx.fillText("High "+max.toFixed(2),10,13);ctx.fillText("Low "+min.toFixed(2),10,h-2);
+}
+$("search-btn").addEventListener("click",searchStock);
+$("stock-query").addEventListener("keydown",e=>{if(e.key==="Enter")searchStock();});
+document.querySelectorAll(".chart-tab").forEach(b=>b.addEventListener("click",()=>{chartInterval=b.dataset.interval;document.querySelectorAll(".chart-tab").forEach(x=>x.classList.toggle("active",x===b));if(selectedSymbol)loadResearch(selectedSymbol);}));
+setInterval(()=>{if(document.visibilityState==="visible")loadMarket(true);},5*60*1000);
