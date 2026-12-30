@@ -230,5 +230,40 @@ async function updatePortfolioPL(){
 }
 $("auth-signin").addEventListener("click",signIn);$("auth-signup").addEventListener("click",signUp);$("auth-signout").addEventListener("click",signOut);
 $("risk-run").addEventListener("click",async()=>{const el=$("risk-result");el.textContent="Calculating…";try{const d=await api("/api/risk-review?market="+market+"&exchange="+$("exchange").value);el.innerHTML=d.items.map(x=>"<div><b>"+safe(x.symbol)+"</b> · weight "+x.weight_pct+"% · 1M "+x.return_1m_pct+"% · volatility "+x.volatility_pct+"% · risk score "+x.risk_score+"</div>").join("")+"<small>"+safe(d.note)+"</small>";}catch(e){el.textContent=e.message;}});
-restoreAuth();
+
+const agentHistory=[];
+async function checkAgentStatus(){
+ try{
+  const d=await api("/api/agent/status");
+  $("agent-status").textContent=d.configured?"AI model connected · "+d.model:"AI model needs configuration";
+  $("agent-status").className=d.configured?"positive":"muted";
+  if(!d.configured) appendAgentMessage("assistant","The chat interface is ready, but the AI model is not activated yet. Add GEMINI_API_KEY in Render → Environment, then redeploy. Market-data-only features continue to work independently.");
+ }catch(e){$("agent-status").textContent="Agent status unavailable";}
+}
+function appendAgentMessage(role,content){
+ const box=$("agent-chat"),node=document.createElement("div");
+ node.className="agent-message "+role;
+ const label=document.createElement("b");label.textContent=role==="assistant"?"StockPilot AI":"You";
+ const body=document.createElement("p");body.textContent=content;
+ node.append(label,body);box.appendChild(node);box.scrollTop=box.scrollHeight;
+}
+async function askAgent(){
+ const question=$("agent-question").value.trim();if(question.length<2)return;
+ const btn=$("agent-send");btn.disabled=true;btn.textContent="Analysing…";
+ appendAgentMessage("user",question);
+ $("agent-question").value="";
+ const symbol=$("agent-symbol").value.trim().toUpperCase();
+ try{
+  const response=await fetch(API_BASE+"/api/agent/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({message:question,symbol:symbol||null,market:$("agent-market").value,history:agentHistory.slice(-10)})});
+  const data=await response.json().catch(()=>({}));
+  if(!response.ok)throw Error(data.detail||"AI agent request failed.");
+  appendAgentMessage("assistant",data.answer);
+  agentHistory.push({role:"user",content:question},{role:"assistant",content:data.answer});
+ }catch(e){appendAgentMessage("assistant",e.message);}
+ finally{btn.disabled=false;btn.textContent="Ask AI Agent";}
+}
+$("agent-send").addEventListener("click",askAgent);
+$("agent-question").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();askAgent();}});
+checkAgentStatus();
+\nrestoreAuth();
 
