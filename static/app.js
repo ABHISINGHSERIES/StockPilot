@@ -81,7 +81,7 @@ function renderRows() {
 function showDetail(s) {
   if (!s) return;
   $("detail-title").textContent = s.symbol;
-  $("detail-sub").textContent = s.signal + " · Last available daily close " + fmt(s.price);
+  $("detail-sub").textContent = (s.research_action || s.signal) + " · Last available daily close " + fmt(s.price);
   $("detail-score").textContent = s.score;
   $("score-ring").style.setProperty("--score", s.score * 3.6 + "deg");
   $("d-sma20").textContent = fmt(s.sma20);
