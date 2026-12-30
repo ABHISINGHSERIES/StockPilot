@@ -139,9 +139,11 @@ def ticker_frame(raw: pd.DataFrame, symbol: str) -> pd.DataFrame:
 
 
 def download_batch(symbols: list[str]) -> pd.DataFrame:
+    # One provider request per market scan. The previous four-symbol loop made
+    # 7-8 sequential Yahoo requests and could exceed the browser's wait limit.
     return yf.download(
         tickers=symbols, period="1y", interval="1d", auto_adjust=True,
-        group_by="ticker", threads=False, progress=False, timeout=20
+        group_by="ticker", threads=False, progress=False, timeout=18
     )
 
 
@@ -153,42 +155,30 @@ def scan(market: str, exchange: str | None = None, force: bool = False) -> dict[
     if not symbols:
         raise HTTPException(status_code=400, detail="Unknown market or exchange")
 
+    try:
+        raw = download_batch(symbols)
+    except Exception as exc:
+        # Never disguise provider failures as valid market data.
+        raise HTTPException(
+            status_code=503,
+            detail="Yahoo Finance did not return market data. It may be rate-limiting this server; please retry later."
+        ) from exc
+
     rows: list[dict[str, Any]] = []
-    failures: list[str] = []
-    # Small batches are more reliable than one large Yahoo request and avoid
-    # launching dozens of concurrent requests from a small free web instance.
-    for start in range(0, len(symbols), 4):
-        batch = symbols[start:start + 4]
-        raw = None
-        for attempt in range(2):
-            try:
-                raw = download_batch(batch)
-                if raw is not None and not raw.empty:
-                    break
-            except Exception as exc:
-                failures.append(type(exc).__name__)
-            if attempt == 0:
-                sleep(1.0)
-        if raw is None or raw.empty:
-            failures.append("no data: " + ",".join(batch))
-            continue
-        for symbol in batch:
+    if raw is not None and not raw.empty:
+        for symbol in symbols:
             try:
                 item = analyse_symbol(symbol, ticker_frame(raw, symbol))
                 if item:
                     rows.append(item)
-                else:
-                    failures.append("insufficient history: " + symbol)
             except (KeyError, IndexError, TypeError, ValueError, ZeroDivisionError):
-                failures.append("could not analyse: " + symbol)
-        sleep(0.35)
+                continue
 
     if not rows:
-        # Do not present stale prices as fresh. Return a clear provider error instead.
-        detail = ("Market data provider returned no usable daily prices. Yahoo Finance may be "
-                  "temporarily blocking requests from this server. Try again later; if it repeats, "
-                  "the app needs a different data provider.")
-        raise HTTPException(status_code=503, detail=detail)
+        raise HTTPException(
+            status_code=503,
+            detail="Yahoo Finance returned no usable daily prices for this scan. The provider may be rate-limiting the free server. No prices have been fabricated."
+        )
 
     rows.sort(key=lambda item: item["score"], reverse=True)
     result = {
