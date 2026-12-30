@@ -222,4 +222,132 @@ def universe():
     return {"india": {"NSE": INDIA["NSE"], "BSE": INDIA["BSE"]}, "us": US}
 
 
+
+def normalize_symbol(raw: str, market: str = "india", exchange: str = "NSE") -> str:
+    symbol = raw.strip().upper().replace(" ", "")
+    if not symbol or len(symbol) > 30:
+        raise HTTPException(status_code=400, detail="Enter a valid ticker symbol.")
+    if market == "india" and not symbol.endswith((".NS", ".BO")):
+        symbol += ".BO" if exchange == "BSE" else ".NS"
+    return symbol
+
+
+@app.get("/api/search")
+def search_stocks(q: str = Query(..., min_length=1, max_length=50),
+                  market: str = Query("india", pattern="^(india|us)$"),
+                  exchange: str = Query("NSE", pattern="^(NSE|BSE)$")):
+    try:
+        query = q.strip()
+        if market == "india":
+            symbol = normalize_symbol(query, market, exchange)
+            candidates = [symbol]
+            # Also try the other Indian suffix for common symbol lookups.
+            other = query.upper() + (".BO" if exchange == "NSE" else ".NS")
+            if other not in candidates:
+                candidates.append(other)
+            found = []
+            for candidate in candidates:
+                try:
+                    t = yf.Ticker(candidate)
+                    hist = t.history(period="5d", interval="1d")
+                    if not hist.empty:
+                        found.append({"symbol": candidate, "name": candidate.replace(".NS", "").replace(".BO", "")})
+                except Exception:
+                    continue
+            return {"results": found}
+        result = yf.Search(query, max_results=12)
+        quotes = getattr(result, "quotes", []) or []
+        found = [{"symbol": x.get("symbol"), "name": x.get("shortname") or x.get("longname") or x.get("symbol")}
+                 for x in quotes if x.get("symbol") and x.get("quoteType") == "EQUITY"]
+        return {"results": found[:12]}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Symbol search is temporarily unavailable. Try a ticker such as RELIANCE or AAPL.") from exc
+
+
+@app.get("/api/quote")
+def quote(symbol: str = Query(..., min_length=1, max_length=30)):
+    try:
+        t = yf.Ticker(symbol.upper().strip())
+        hist = t.history(period="5d", interval="1d")
+        if hist.empty:
+            raise HTTPException(status_code=404, detail="No recent quote found for this symbol.")
+        close = float(hist["Close"].dropna().iloc[-1])
+        previous = float(hist["Close"].dropna().iloc[-2]) if len(hist["Close"].dropna()) > 1 else close
+        return {"symbol": symbol.upper(), "price": round(close, 4),
+                "change_pct": round((close / previous - 1) * 100, 2),
+                "timestamp": hist.index[-1].isoformat(),
+                "data_note": "Latest available Yahoo Finance candle; may be delayed and is not guaranteed real-time."}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Quote provider temporarily unavailable.") from exc
+
+
+@app.get("/api/chart")
+def chart(symbol: str = Query(..., min_length=1, max_length=30),
+          interval: str = Query("5m", pattern="^(5m|15m)$")):
+    try:
+        t = yf.Ticker(symbol.upper().strip())
+        hist = t.history(period="5d", interval=interval, auto_adjust=True)
+        if hist.empty:
+            raise HTTPException(status_code=404, detail="Intraday candles are not available for this symbol.")
+        points = [{"time": idx.isoformat(), "close": round(float(row["Close"]), 4),
+                   "volume": int(row.get("Volume", 0) or 0)} for idx, row in hist.tail(250).iterrows()
+                  if pd.notna(row["Close"])]
+        return {"symbol": symbol.upper(), "interval": interval, "points": points,
+                "data_note": "Intraday Yahoo Finance candles may be delayed, limited or unavailable."}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Intraday chart provider temporarily unavailable.") from exc
+
+
+@app.get("/api/fundamentals")
+def fundamentals(symbol: str = Query(..., min_length=1, max_length=30)):
+    try:
+        info = yf.Ticker(symbol.upper().strip()).get_info()
+        if not info:
+            raise HTTPException(status_code=404, detail="Fundamental data not available.")
+        keys = {
+            "company": info.get("longName") or info.get("shortName"),
+            "sector": info.get("sector"), "industry": info.get("industry"),
+            "market_cap": info.get("marketCap"), "pe_trailing": info.get("trailingPE"),
+            "pe_forward": info.get("forwardPE"), "eps": info.get("trailingEps"),
+            "revenue": info.get("totalRevenue"), "revenue_growth": info.get("revenueGrowth"),
+            "profit_margin": info.get("profitMargins"), "debt_to_equity": info.get("debtToEquity"),
+            "return_on_equity": info.get("returnOnEquity"), "free_cashflow": info.get("freeCashflow"),
+            "currency": info.get("currency")
+        }
+        return {"symbol": symbol.upper(), "fundamentals": keys,
+                "data_note": "Company fundamentals are provider-reported, may be stale or missing, and are not audited by StockPilot."}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Fundamental data temporarily unavailable.") from exc
+
+
+@app.get("/api/news")
+def stock_news(symbol: str = Query(..., min_length=1, max_length=30)):
+    try:
+        items = yf.Ticker(symbol.upper().strip()).news or []
+        output = []
+        positive = {"beat", "growth", "profit", "upgrade", "surge", "record", "gain", "strong", "wins"}
+        negative = {"loss", "fall", "drop", "downgrade", "probe", "fraud", "debt", "weak", "miss", "cuts"}
+        for item in items[:12]:
+            content = item.get("content", item)
+            title = content.get("title") or item.get("title") or ""
+            provider = content.get("provider", {}) or {}
+            publisher = provider.get("displayName") or item.get("publisher") or "News source"
+            canonical = content.get("canonicalUrl", {}) or {}
+            link = canonical.get("url") or item.get("link")
+            words = set(title.lower().replace(",", " ").replace(".", " ").split())
+            sentiment = "Positive" if words & positive and not words & negative else ("Negative" if words & negative and not words & positive else "Mixed / unclear")
+            output.append({"title": title, "publisher": publisher, "url": link, "sentiment": sentiment})
+        return {"symbol": symbol.upper(), "news": output,
+                "sentiment_note": "Simple headline keyword tagging, not an AI opinion or verified investment signal."}
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="News feed temporarily unavailable.") from exc
+
 app.mount("/static", StaticFiles(directory="static"), name="static")
