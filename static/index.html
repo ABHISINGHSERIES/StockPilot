@@ -75,7 +75,16 @@
       <div class="research-grid"><div><h3>Fundamentals</h3><div id="fundamentals" class="research-box">Search a stock to load company metrics.</div></div><div><h3>Latest news & headline tone</h3><div id="news" class="research-box">Search a stock to load headlines.</div></div></div>
     </section>
 
-    <section class="panel search-panel" id="account-panel"><div class="section-head"><div><p class="eyebrow">CLOUD WORKSPACE</p><h2>StockPilot account</h2></div><span class="muted" id="auth-state">Not signed in</span></div><div class="form-row"><input id="auth-email" type="email" placeholder="Email address"><input id="auth-password" type="password" placeholder="Password (8+ characters)"><button class="primary" id="auth-signin">Sign in</button><button id="auth-signup">Create account</button><button id="auth-signout" hidden>Sign out</button></div><p class="muted" id="auth-message">Sign in to sync your portfolio, watchlist and paper trades across devices.</p></section>
+
+    <section class="panel search-panel" id="ai-agent-panel">
+      <div class="section-head"><div><p class="eyebrow">AI MARKET INTELLIGENCE</p><h2>Ask StockPilot AI Agent</h2></div><span class="muted" id="agent-status">Checking AI connection…</span></div>
+      <p class="muted">Ask about any ticker, market trend, earnings, valuation, risk, macro event or headline. Answers use retrieved data where available and disclose missing information.</p>
+      <div class="form-row"><select id="agent-market"><option value="india">India</option><option value="us">United States</option><option value="global">Global markets</option></select><input id="agent-symbol" placeholder="Optional ticker: RELIANCE.NS / AAPL / ^NSEI"></div>
+      <div id="agent-chat" class="agent-chat" aria-live="polite"><div class="agent-message assistant"><b>StockPilot AI</b><p>Ask me to analyse a company, compare stocks, explain market news, review risk or understand a market event.</p></div></div>
+      <div class="agent-compose"><textarea id="agent-question" rows="3" maxlength="6000" placeholder="Example: Analyse TCS fundamentals and technical trend. What are the key risks?"></textarea><button class="primary" id="agent-send">Ask AI Agent</button></div>
+      <small class="muted">AI answers are research assistance, not personalised investment advice. Market data is not guaranteed real-time.</small>
+    </section>
+\n    <section class="panel search-panel" id="account-panel"><div class="section-head"><div><p class="eyebrow">CLOUD WORKSPACE</p><h2>StockPilot account</h2></div><span class="muted" id="auth-state">Not signed in</span></div><div class="form-row"><input id="auth-email" type="email" placeholder="Email address"><input id="auth-password" type="password" placeholder="Password (8+ characters)"><button class="primary" id="auth-signin">Sign in</button><button id="auth-signup">Create account</button><button id="auth-signout" hidden>Sign out</button></div><p class="muted" id="auth-message">Sign in to sync your portfolio, watchlist and paper trades across devices.</p></section>
     <section class="panel search-panel" id="portfolio-tools">
       <div class="section-head"><div><p class="eyebrow">YOUR WORKSPACE</p><h2>Portfolio, watchlist & paper trading</h2></div><span class="muted" id="storage-mode">Saved in this browser</span></div>
       <div class="tool-columns">
