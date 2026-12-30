@@ -38,13 +38,15 @@ async function loadMarket(force = false) {
     $("scanned").textContent = data.scanned;
     $("best").textContent = rows.length ? rows[0].score + "/100" : "—";
     $("updated").textContent = new Date(data.updated_at).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
-    $("provider").textContent = "Yahoo Finance · daily candles";
+    $("provider").textContent = data.stale ? "Yahoo Finance · cached snapshot" : "Yahoo Finance · daily candles";
     $("count-label").textContent = rows.length + " results";
     renderRows();
     showDetail(rows[0]);
-    setStatus(data.partial
-      ? "Partial scan: " + data.scanned + " of " + (data.scanned + data.unavailable) + " symbols returned usable data."
-      : "Scan complete. " + data.scanned + " symbols analysed.");
+    setStatus(data.stale
+      ? (data.warning || "Showing a cached snapshot. Check the update time before using it.")
+      : data.partial
+        ? "Partial scan: " + data.scanned + " of " + (data.scanned + data.unavailable) + " symbols returned usable data."
+        : "Scan complete. " + data.scanned + " symbols analysed.");
   } catch (error) {
     const message = error.name === "AbortError"
       ? "The scan took too long. Try again; the free data provider may be slow."
