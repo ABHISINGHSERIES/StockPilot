@@ -129,9 +129,11 @@ def scan(market: str, exchange: str | None = None) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Unknown market or exchange")
     try:
         raw = yf.download(symbols, period="6mo", interval="1d", auto_adjust=True,
-                          group_by="ticker", threads=True, progress=False, timeout=20)
+                          group_by="ticker", threads=False, progress=False, timeout=30)
     except Exception as exc:
-        raise HTTPException(status_code=503, detail="Market data provider unavailable. Try again later.") from exc
+        raise HTTPException(status_code=503, detail="Yahoo Finance did not respond with market data. It may be temporarily rate-limiting this server. Please retry in 1–2 minutes, or try NSE instead of BSE.") from exc
+    if raw is None or raw.empty:
+        raise HTTPException(status_code=503, detail="Yahoo Finance returned no price data. It may be temporarily rate-limiting requests. Please retry in 1–2 minutes.")
     rows = []
     for symbol in symbols:
         try:
