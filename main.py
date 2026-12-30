@@ -458,4 +458,43 @@ def sector_overview(market: str = Query("india", pattern="^(india|us)$"),
     return {"market": market, "sectors": result,
             "note": "Coverage is limited to StockPilot's curated ticker universe and available provider metadata."}
 
+
+@app.get("/api/risk-review")
+def risk_review(market: str = Query("india", pattern="^(india|us)$"), exchange: str = Query("NSE", pattern="^(NSE|BSE)$")):
+    """Indicative inverse-volatility research weights from the available universe."""
+    symbols = INDIA.get(exchange, []) if market == "india" else US
+    candidates = []
+    for symbol in symbols:
+        try:
+            hist = yf.Ticker(symbol).history(period="6mo", interval="1d", auto_adjust=True)
+            close = pd.to_numeric(hist.get("Close"), errors="coerce").dropna()
+            returns = close.pct_change().dropna().tail(60)
+            if len(returns) < 30: continue
+            vol = float(returns.std() * np.sqrt(252) * 100)
+            momentum = float((close.iloc[-1] / close.iloc[-22] - 1) * 100) if len(close) >= 22 else 0.0
+            drawdown = float(((close / close.cummax()) - 1).tail(60).min() * 100)
+            if vol <= 0 or not np.isfinite(vol): continue
+            score = max(0.0, min(100.0, 55 + momentum * 0.7 + drawdown * 0.35 - vol * 0.25))
+            candidates.append({"symbol": symbol, "vol": vol, "momentum": momentum, "score": score})
+        except Exception:
+            continue
+    if not candidates: raise HTTPException(status_code=503, detail="Risk review data unavailable.")
+    active = candidates[:]
+    weights = {}
+    remaining = 1.0
+    while active and remaining > 1e-8:
+        inv = {x["symbol"]: 1 / x["vol"] for x in active}
+        total = sum(inv.values())
+        capped = [x for x in active if remaining * inv[x["symbol"]] / total > 0.20]
+        if not capped:
+            for x in active: weights[x["symbol"]] = remaining * inv[x["symbol"]] / total
+            break
+        for x in capped:
+            weights[x["symbol"]] = 0.20
+            remaining -= 0.20
+            active.remove(x)
+    ranked = sorted(candidates, key=lambda x: x["score"], reverse=True)[:10]
+    items = [{"symbol": x["symbol"], "weight_pct": round(weights.get(x["symbol"], 0) * 100, 2), "return_1m_pct": round(x["momentum"], 2), "volatility_pct": round(x["vol"], 2), "risk_score": round(x["score"], 1)} for x in ranked]
+    return {"market": market, "items": items, "note": "Illustrative inverse-volatility weights capped at 20%, based on a limited ticker universe and historical prices. Not personalised advice; ignores correlations, taxes, fees, liquidity, goals and drawdown tolerance."}
+
 app.mount("/static", StaticFiles(directory="static"), name="static")
