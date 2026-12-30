@@ -603,7 +603,7 @@ def agent_status():
     return {
         "agent": "StockPilot Market Intelligence Agent",
         "configured": bool(os.getenv("GEMINI_API_KEY")),
-        "model": os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+        "model": os.getenv("GEMINI_MODEL", "gemini-3.8-flash"),
         "market_data": "Yahoo Finance via yfinance; delayed/unofficial",
         "coverage": "User-requested tickers plus a small global benchmark snapshot; not full exchange coverage."
     }
@@ -631,12 +631,12 @@ def agent_chat(payload: AgentMessage):
         content = str(item.get("content", ""))[:3000]
         if content:
             turns.append({"role": role, "parts": [{"text": content}]})
-    turns.append({"role": "user", "parts": [{"text": "Question: " + payload.message + "\\n\\nVerified market context JSON:\\n" + json.dumps(context, ensure_ascii=False, default=str) + "\\n\\nInstructions: " + system_prompt}]})
+    turns.append({"role": "user", "parts": [{"text": "Question: " + payload.message + "\\n\\nVerified market context JSON:\\n" + json.dumps(context, ensure_ascii=False, default=str)}]})
     model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
-    request_body = json.dumps({"contents": turns, "generationConfig": {"temperature": 0.25, "maxOutputTokens": 1600}}).encode("utf-8")
+    request_body = json.dumps({"systemInstruction": {"parts": [{"text": system_prompt}]}, "contents": turns, "generationConfig": {"temperature": 0.25, "maxOutputTokens": 1600}}).encode("utf-8")
     req = urllib.request.Request(
-        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}",
-        data=request_body, headers={"Content-Type": "application/json"}, method="POST"
+        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+        data=request_body, headers={"Content-Type": "application/json", "x-goog-api-key": api_key}, method="POST"
     )
     try:
         with urllib.request.urlopen(req, timeout=45) as response:
