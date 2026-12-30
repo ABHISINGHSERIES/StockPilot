@@ -351,4 +351,111 @@ def stock_news(symbol: str = Query(..., min_length=1, max_length=30)):
     except Exception as exc:
         raise HTTPException(status_code=503, detail="News feed temporarily unavailable.") from exc
 
+
+@app.get("/api/backtest")
+def backtest(symbol: str = Query(..., min_length=1, max_length=30)):
+    """Educational SMA20/SMA50 crossover backtest on adjusted daily candles."""
+    try:
+        hist = yf.Ticker(symbol.upper().strip()).history(period="5y", interval="1d", auto_adjust=True)
+        close = pd.to_numeric(hist.get("Close"), errors="coerce").dropna()
+        if len(close) < 80:
+            raise HTTPException(status_code=404, detail="Not enough daily history for a backtest.")
+        fast = close.rolling(20).mean()
+        slow = close.rolling(50).mean()
+        signal = (fast > slow).astype(float).shift(1).fillna(0)
+        daily = close.pct_change().fillna(0)
+        strategy = signal * daily
+        curve = (1 + strategy).cumprod()
+        market = (1 + daily).cumprod()
+        peak = curve.cummax()
+        drawdown = (curve / peak - 1) * 100
+        entries = ((signal.diff() == 1)).sum()
+        return {"symbol": symbol.upper(), "strategy_return_pct": round((curve.iloc[-1]-1)*100,2),
+                "buy_hold_return_pct": round((market.iloc[-1]-1)*100,2), "trades": int(entries),
+                "max_drawdown_pct": round(float(drawdown.min()),2),
+                "note": "Simplified daily SMA crossover simulation; excludes fees, taxes, slippage and dividends. Past results do not predict future returns."}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Backtest data temporarily unavailable.") from exc
+
+
+@app.get("/api/levels")
+def levels(symbol: str = Query(..., min_length=1, max_length=30)):
+    try:
+        hist = yf.Ticker(symbol.upper().strip()).history(period="6mo", interval="1d", auto_adjust=True)
+        if len(hist) < 20:
+            raise HTTPException(status_code=404, detail="Not enough daily candles to estimate levels.")
+        recent = hist.tail(60)
+        lows = pd.to_numeric(recent["Low"], errors="coerce").dropna()
+        highs = pd.to_numeric(recent["High"], errors="coerce").dropna()
+        price = float(recent["Close"].iloc[-1])
+        supports = sorted([float(x) for x in lows if x < price], key=lambda x: abs(price-x))[:3]
+        resistances = sorted([float(x) for x in highs if x > price])[:3]
+        return {"symbol": symbol.upper(), "support": [round(x,2) for x in supports],
+                "resistance": [round(x,2) for x in resistances],
+                "note": "Approximate recent 60-session low/high levels, not validated pivot zones."}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Price level data temporarily unavailable.") from exc
+
+
+@app.get("/api/financial-review")
+def financial_review(symbol: str = Query(..., min_length=1, max_length=30)):
+    try:
+        info = yf.Ticker(symbol.upper().strip()).get_info()
+        if not info:
+            raise HTTPException(status_code=404, detail="Financial metrics unavailable.")
+        findings = []
+        margin = info.get("profitMargins")
+        roe = info.get("returnOnEquity")
+        debt = info.get("debtToEquity")
+        growth = info.get("revenueGrowth")
+        fcf = info.get("freeCashflow")
+        findings.append("Profit margin: " + (f"{margin*100:.1f}%" if margin is not None else "not reported"))
+        findings.append("Return on equity: " + (f"{roe*100:.1f}%" if roe is not None else "not reported"))
+        findings.append("Revenue growth: " + (f"{growth*100:.1f}%" if growth is not None else "not reported"))
+        findings.append("Debt/equity: " + (f"{debt:.1f}" if debt is not None else "not reported"))
+        findings.append("Free cash flow: " + (str(fcf) if fcf is not None else "not reported"))
+        flags = []
+        if margin is not None and margin < 0: flags.append("Negative reported profit margin")
+        if roe is not None and roe < 0: flags.append("Negative reported return on equity")
+        if debt is not None and debt > 200: flags.append("Elevated debt/equity ratio (above 200)")
+        if growth is not None and growth < 0: flags.append("Negative reported revenue growth")
+        if fcf is not None and fcf < 0: flags.append("Negative reported free cash flow")
+        findings.append("Flags: " + ("; ".join(flags) if flags else "No basic red flags from available fields"))
+        return {"symbol": symbol.upper(), "findings": findings,
+                "note": "Rule-based snapshot of Yahoo Finance fields, not AI analysis, audited statements or accounting advice."}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Financial review temporarily unavailable.") from exc
+
+
+@app.get("/api/sectors")
+def sector_overview(market: str = Query("india", pattern="^(india|us)$"),
+                    exchange: str = Query("NSE", pattern="^(NSE|BSE)$")):
+    # Sector labels are obtained from Yahoo Finance company metadata; cached scan data is not assumed.
+    symbols = INDIA.get(exchange, []) if market == "india" else US
+    grouped: dict[str, list[float]] = {}
+    for symbol in symbols:
+        try:
+            info = yf.Ticker(symbol).get_info()
+            sector = info.get("sector") or "Unclassified"
+            hist = yf.Ticker(symbol).history(period="2mo", interval="1d", auto_adjust=True)
+            close = pd.to_numeric(hist.get("Close"), errors="coerce").dropna()
+            if len(close) >= 22:
+                grouped.setdefault(sector, []).append(float((close.iloc[-1]/close.iloc[-22]-1)*100))
+        except Exception:
+            continue
+    result = [{"sector": key, "stocks": len(values),
+               "average_1m_pct": round(sum(values)/len(values),2)}
+              for key, values in grouped.items() if values]
+    result.sort(key=lambda x: x["average_1m_pct"], reverse=True)
+    if not result:
+        raise HTTPException(status_code=503, detail="Sector data unavailable from provider.")
+    return {"market": market, "sectors": result,
+            "note": "Coverage is limited to StockPilot's curated ticker universe and available provider metadata."}
+
 app.mount("/static", StaticFiles(directory="static"), name="static")
