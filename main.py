@@ -115,6 +115,7 @@ def analyse_symbol(symbol: str, frame: pd.DataFrame) -> dict[str, Any] | None:
         "macd_bullish": macd_bull, "volume_ratio": round(vol_ratio, 2),
         "volatility_annualized_pct": round(volatility, 1), "score": score,
         "signal": "Research further" if score >= 70 else ("Watch" if score >= 50 else "Caution"),
+        "research_action": "BUY candidate — verify fundamentals" if score >= 70 and not risks else ("WATCH" if score >= 50 else "AVOID / high risk"),
         "reasons": reasons, "risks": risks
     }
 
