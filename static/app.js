@@ -168,11 +168,11 @@ setInterval(()=>{if(document.visibilityState==="visible")loadMarket(true);},5*60
 
 const STORE = {portfolio:"sp_portfolio_v1",watch:"sp_watch_v1",paper:"sp_paper_v1"};
 const readStore=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))||d}catch{return d}};
-const writeStore=(k,v)=>localStorage.setItem(k,JSON.stringify(v));
+const writeStore=(k,v)=>{localStorage.setItem(k,JSON.stringify(v));saveCloudWorkspace();};
 let portfolio=readStore(STORE.portfolio,[]), watch=readStore(STORE.watch,[]), paper=readStore(STORE.paper,{cash:100000,positions:[],trades:[]});
 const safe=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 async function currentPrice(symbol){const q=await api("/api/quote?symbol="+encodeURIComponent(symbol));return q.price}
-function renderTools(){
+function renderTools(){\n updatePortfolioPL();
  $("portfolio-list").innerHTML=portfolio.length?portfolio.map((p,i)=>'<div><span>'+safe(p.symbol)+' · '+p.qty+' shares · cost '+fmt(p.cost)+'</span><button data-pdel="'+i+'">Remove</button></div>').join(""):"No holdings yet.";
  $("portfolio-total").textContent="Cost basis: "+fmt(portfolio.reduce((a,p)=>a+p.qty*p.cost,0));
  $("watchlist").innerHTML=watch.length?watch.map((w,i)=>'<div><span>'+safe(w.symbol)+' · alert '+(w.target?fmt(w.target):"none")+'</span><button data-wdel="'+i+'">Remove</button></div>').join(""):"No watchlist items.";
@@ -193,3 +193,40 @@ $("digest-run").onclick=async()=>{const el=$("digest-result");el.textContent="Su
 async function checkAlerts(){for(const w of watch){if(!w.target)continue;try{const p=await currentPrice(w.symbol);if((p>=w.target)&&!w.alerted){w.alerted=true;if("Notification"in window&&Notification.permission==="granted")new Notification("StockPilot alert",{body:w.symbol+" reached "+p});else alert(w.symbol+" reached alert price "+w.target)}if(p<w.target)w.alerted=false}catch{}}writeStore(STORE.watch,watch)}
 if("Notification"in window&&Notification.permission==="default")Notification.requestPermission().catch(()=>{});
 setInterval(checkAlerts,60000);renderTools();
+\n
+const SUPABASE_URL="https://uypffretwxridxqjhodg.supabase.co";
+const SUPABASE_KEY="sb_publishable_0yFdi9BSH135I4OWD0h79w_uCPD-Bxy";
+let authSession=readStore("sp_session_v1",null);
+async function saveCloudWorkspace(){
+ if(!authSession?.access_token||!authSession?.user?.id)return;
+ try{
+  const response=await fetch(SUPABASE_URL+"/rest/v1/stockpilot_workspace?on_conflict=user_id",{method:"POST",headers:{apikey:SUPABASE_KEY,Authorization:"Bearer "+authSession.access_token,"Content-Type":"application/json",Prefer:"resolution=merge-duplicates,return=minimal"},body:JSON.stringify({user_id:authSession.user.id,data:{portfolio,watch,paper},updated_at:new Date().toISOString()})});
+  if(!response.ok)throw Error(await response.text());
+  $("storage-mode").textContent="Cloud sync enabled";
+ }catch(e){$("auth-message").textContent="Cloud sync error: "+e.message;}
+}
+async function loadCloudWorkspace(){
+ const response=await fetch(SUPABASE_URL+"/rest/v1/stockpilot_workspace?user_id=eq."+encodeURIComponent(authSession.user.id)+"&select=data",{headers:{apikey:SUPABASE_KEY,Authorization:"Bearer "+authSession.access_token}});
+ if(!response.ok)throw Error("Could not load cloud workspace");
+ const data=await response.json();
+ if(data.length&&data[0].data){portfolio=data[0].data.portfolio||[];watch=data[0].data.watch||[];paper=data[0].data.paper||{cash:100000,positions:[],trades:[]};}
+ else await saveCloudWorkspace();
+ localStorage.setItem(STORE.portfolio,JSON.stringify(portfolio));localStorage.setItem(STORE.watch,JSON.stringify(watch));localStorage.setItem(STORE.paper,JSON.stringify(paper));renderTools();
+}
+function updateAuthUI(){const yes=!!authSession?.access_token;$("auth-state").textContent=yes?"Signed in · cloud sync":"Not signed in";$("storage-mode").textContent=yes?"Cloud sync enabled":"Saved in this browser";$("auth-signin").hidden=yes;$("auth-signup").hidden=yes;$("auth-signout").hidden=!yes;}
+async function authPost(path,body){const r=await fetch(SUPABASE_URL+path,{method:"POST",headers:{"Content-Type":"application/json",apikey:SUPABASE_KEY},body:JSON.stringify(body)});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.msg||d.message||d.error_description||"Authentication failed");return d;}
+async function signIn(){try{authSession=await authPost("/auth/v1/token?grant_type=password",{email:$("auth-email").value.trim(),password:$("auth-password").value});localStorage.setItem("sp_session_v1",JSON.stringify(authSession));updateAuthUI();await loadCloudWorkspace();$("auth-message").textContent="Signed in. Cloud workspace is active.";}catch(e){$("auth-message").textContent=e.message;}}
+async function signUp(){try{const d=await authPost("/auth/v1/signup",{email:$("auth-email").value.trim(),password:$("auth-password").value});if(d.access_token){authSession=d;localStorage.setItem("sp_session_v1",JSON.stringify(d));updateAuthUI();await loadCloudWorkspace();}$("auth-message").textContent=d.access_token?"Account created and synced.":"Account created. Confirm your email, then sign in.";}catch(e){$("auth-message").textContent=e.message;}}
+async function signOut(){try{await fetch(SUPABASE_URL+"/auth/v1/logout",{method:"POST",headers:{apikey:SUPABASE_KEY,Authorization:"Bearer "+authSession.access_token}});}catch{}authSession=null;localStorage.removeItem("sp_session_v1");updateAuthUI();$("auth-message").textContent="Signed out.";}
+async function restoreAuth(){if(!authSession?.access_token){updateAuthUI();return;}try{const r=await fetch(SUPABASE_URL+"/auth/v1/user",{headers:{apikey:SUPABASE_KEY,Authorization:"Bearer "+authSession.access_token}});if(!r.ok)throw Error();authSession.user=await r.json();localStorage.setItem("sp_session_v1",JSON.stringify(authSession));updateAuthUI();await loadCloudWorkspace();}catch{authSession=null;localStorage.removeItem("sp_session_v1");updateAuthUI();}}
+async function updatePortfolioPL(){
+ const el=$("portfolio-pl");if(!el||!portfolio.length)return;
+ const values=await Promise.all(portfolio.map(async p=>{try{return {p,price:await currentPrice(p.symbol)}}catch{return {p,price:null}}}));
+ let total=0,cost=0,valid=0;
+ const lines=values.map(({p,price})=>{cost+=p.qty*p.cost;if(price===null)return "<div>"+safe(p.symbol)+" · quote unavailable</div>";valid++;const value=price*p.qty,pl=value-p.qty*p.cost;total+=value;return "<div>"+safe(p.symbol)+" · price "+fmt(price)+" · value "+fmt(value)+" · P/L "+(pl>=0?"+":"")+fmt(pl)+"</div>";});
+ el.innerHTML=lines.join("")+"<b>Market value: "+fmt(total)+" · Unrealised P/L: "+(total-cost>=0?"+":"")+fmt(total-cost)+"</b>"+(valid<portfolio.length?" · Some quotes unavailable":"");
+}
+$("auth-signin").addEventListener("click",signIn);$("auth-signup").addEventListener("click",signUp);$("auth-signout").addEventListener("click",signOut);
+$("risk-run").addEventListener("click",async()=>{const el=$("risk-result");el.textContent="Calculating…";try{const d=await api("/api/risk-review?market="+market+"&exchange="+$("exchange").value);el.innerHTML=d.items.map(x=>"<div><b>"+safe(x.symbol)+"</b> · weight "+x.weight_pct+"% · 1M "+x.return_1m_pct+"% · volatility "+x.volatility_pct+"% · risk score "+x.risk_score+"</div>").join("")+"<small>"+safe(d.note)+"</small>";}catch(e){el.textContent=e.message;}});
+restoreAuth();
+\n
