@@ -65,6 +65,15 @@
         <h3>Risk flags</h3><ul id="risks" class="insights risk"><li class="muted">No stock selected.</li></ul>
       </aside>
     </section>
+
+    <section class="panel search-panel">
+      <div class="section-head"><div><p class="eyebrow">LOOK UP ANY TICKER</p><h2>Search a stock</h2></div></div>
+      <div class="search-row"><input id="stock-query" type="search" placeholder="Try RELIANCE, TCS, AAPL or MSFT"><button id="search-btn" class="primary">Search</button></div>
+      <div id="search-results" class="search-results"></div>
+      <div class="chart-head"><h3 id="research-title">Stock research</h3><div><button class="chart-tab active" data-interval="5m">5 min</button><button class="chart-tab" data-interval="15m">15 min</button></div></div>
+      <div id="chart-note" class="muted">Search for a stock to load intraday candles.</div><canvas id="price-chart" height="180"></canvas>
+      <div class="research-grid"><div><h3>Fundamentals</h3><div id="fundamentals" class="research-box">Search a stock to load company metrics.</div></div><div><h3>Latest news & headline tone</h3><div id="news" class="research-box">Search a stock to load headlines.</div></div></div>
+    </section>
     <section class="disclaimer panel"><b>Important:</b> StockPilot is an educational research tool, not investment advice. Market data is sourced from Yahoo Finance through yfinance and may be delayed, incomplete or unavailable. Always verify prices and company information independently. A high score does not mean a stock will rise. Consider your goals, time horizon and ability to bear losses before investing.</section>
     <footer>STOCKPILOT AI <span>·</span> Built for thoughtful market research</footer>
   </main>
