@@ -525,7 +525,7 @@ def agent_market_context(question: str, symbol: str | None, market: str) -> dict
     }
     chosen = (symbol or "").strip().upper()
     if not chosen:
-        match = re.search(r"(?<![A-Z0-9])([A-Z]{1,10}(?:\.[A-Z]{1,3})?|\\^[A-Z0-9]{2,10}|[A-Z]{2,8}=[A-Z])(?=\W|$)", question.upper())
+        match = re.search(r"(?<![A-Z0-9])([A-Z]{1,10}(?:\.[A-Z]{1,3})?|\^[A-Z0-9]{2,10}|[A-Z]{2,8}=[A-Z])(?=\W|$)", question.upper())
         if match:
             candidate = match.group(1)
             if candidate in set(US) or candidate in {x.replace(".NS", "").replace(".BO", "") for x in INDIA["NSE"] + INDIA["BSE"]} or candidate in set(INDIA["NSE"] + INDIA["BSE"]) or candidate.startswith("^") or "=" in candidate or "." in candidate:
