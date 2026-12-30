@@ -139,11 +139,12 @@ def ticker_frame(raw: pd.DataFrame, symbol: str) -> pd.DataFrame:
 
 
 def download_batch(symbols: list[str]) -> pd.DataFrame:
-    # One provider request per market scan. The previous four-symbol loop made
-    # 7-8 sequential Yahoo requests and could exceed the browser's wait limit.
+    # yfinance downloads ticker histories internally. Use a bounded worker pool
+    # rather than threads=False, which serialises the ticker requests and can
+    # exceed the browser timeout for a full universe scan.
     return yf.download(
         tickers=symbols, period="1y", interval="1d", auto_adjust=True,
-        group_by="ticker", threads=False, progress=False, timeout=18
+        group_by="ticker", threads=5, progress=False, timeout=12
     )
 
 
@@ -158,7 +159,12 @@ def scan(market: str, exchange: str | None = None, force: bool = False) -> dict[
     try:
         raw = download_batch(symbols)
     except Exception as exc:
-        # Never disguise provider failures as valid market data.
+        # Keep the last verified snapshot visible during a temporary provider outage.
+        if key in _last_good:
+            stale = dict(_last_good[key])
+            stale["stale"] = True
+            stale["warning"] = "Yahoo Finance is temporarily unavailable. Showing the last successful scan; check its timestamp before using it."
+            return stale
         raise HTTPException(
             status_code=503,
             detail="Yahoo Finance did not return market data. It may be rate-limiting this server; please retry later."
@@ -175,6 +181,11 @@ def scan(market: str, exchange: str | None = None, force: bool = False) -> dict[
                 continue
 
     if not rows:
+        if key in _last_good:
+            stale = dict(_last_good[key])
+            stale["stale"] = True
+            stale["warning"] = "Yahoo Finance returned no usable prices. Showing the last successful scan; check its timestamp before using it."
+            return stale
         raise HTTPException(
             status_code=503,
             detail="Yahoo Finance returned no usable daily prices for this scan. The provider may be rate-limiting the free server. No prices have been fabricated."
@@ -187,6 +198,7 @@ def scan(market: str, exchange: str | None = None, force: bool = False) -> dict[
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "data_note": "Yahoo Finance daily candles via yfinance. Prices may be delayed and some symbols may be unavailable. Not exchange-grade real-time data.",
         "partial": len(rows) < len(symbols),
+        "stale": False,
         "results": rows
     }
     _cache[key] = result
@@ -593,7 +605,7 @@ def agent_status():
     return {
         "agent": "StockPilot Market Intelligence Agent",
         "configured": bool(os.getenv("GEMINI_API_KEY")),
-        "model": os.getenv("GEMINI_MODEL", "gemini-3.8-flash"),
+        "model": os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
         "market_data": "Yahoo Finance via yfinance; delayed/unofficial",
         "coverage": "User-requested tickers plus a small global benchmark snapshot; not full exchange coverage."
     }
@@ -621,7 +633,7 @@ def agent_chat(payload: AgentMessage):
         content = str(item.get("content", ""))[:3000]
         if content:
             turns.append({"role": role, "parts": [{"text": content}]})
-    turns.append({"role": "user", "parts": [{"text": "Question: " + payload.message + "\\n\\nVerified market context JSON:\\n" + json.dumps(context, ensure_ascii=False, default=str)}]})
+    turns.append({"role": "user", "parts": [{"text": "Question: " + payload.message + "\n\nVerified market context JSON:\n" + json.dumps(context, ensure_ascii=False, default=str)}]})
     model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
     request_body = json.dumps({"systemInstruction": {"parts": [{"text": system_prompt}]}, "contents": turns, "generationConfig": {"temperature": 0.25, "maxOutputTokens": 1600}}).encode("utf-8")
     req = urllib.request.Request(
@@ -632,7 +644,7 @@ def agent_chat(payload: AgentMessage):
         with urllib.request.urlopen(req, timeout=45) as response:
             result = json.loads(response.read().decode("utf-8"))
         parts = result.get("candidates", [{}])[0].get("content", {}).get("parts", [])
-        answer = "\\n".join(part.get("text", "") for part in parts if part.get("text"))
+        answer = "\n".join(part.get("text", "") for part in parts if part.get("text"))
         if not answer:
             raise ValueError("Empty AI response")
         return {"answer": answer, "context": context, "model": model, "agent": "StockPilot Market Intelligence Agent"}
