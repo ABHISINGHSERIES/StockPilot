@@ -165,3 +165,31 @@ $("search-btn").addEventListener("click",searchStock);
 $("stock-query").addEventListener("keydown",e=>{if(e.key==="Enter")searchStock();});
 document.querySelectorAll(".chart-tab").forEach(b=>b.addEventListener("click",()=>{chartInterval=b.dataset.interval;document.querySelectorAll(".chart-tab").forEach(x=>x.classList.toggle("active",x===b));if(selectedSymbol)loadResearch(selectedSymbol);}));
 setInterval(()=>{if(document.visibilityState==="visible")loadMarket(true);},5*60*1000);
+
+const STORE = {portfolio:"sp_portfolio_v1",watch:"sp_watch_v1",paper:"sp_paper_v1"};
+const readStore=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))||d}catch{return d}};
+const writeStore=(k,v)=>localStorage.setItem(k,JSON.stringify(v));
+let portfolio=readStore(STORE.portfolio,[]), watch=readStore(STORE.watch,[]), paper=readStore(STORE.paper,{cash:100000,positions:[],trades:[]});
+const safe=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+async function currentPrice(symbol){const q=await api("/api/quote?symbol="+encodeURIComponent(symbol));return q.price}
+function renderTools(){
+ $("portfolio-list").innerHTML=portfolio.length?portfolio.map((p,i)=>'<div><span>'+safe(p.symbol)+' · '+p.qty+' shares · cost '+fmt(p.cost)+'</span><button data-pdel="'+i+'">Remove</button></div>').join(""):"No holdings yet.";
+ $("portfolio-total").textContent="Cost basis: "+fmt(portfolio.reduce((a,p)=>a+p.qty*p.cost,0));
+ $("watchlist").innerHTML=watch.length?watch.map((w,i)=>'<div><span>'+safe(w.symbol)+' · alert '+(w.target?fmt(w.target):"none")+'</span><button data-wdel="'+i+'">Remove</button></div>').join(""):"No watchlist items.";
+ $("paper-list").innerHTML=paper.positions.length?paper.positions.map(p=>'<div>'+safe(p.symbol)+' · '+p.qty+' units · entry '+fmt(p.price)+'</div>').join(""):"No simulated trades.";
+ $("paper-cash").textContent="Virtual cash: ₹"+fmt(paper.cash);
+ document.querySelectorAll("[data-pdel]").forEach(b=>b.onclick=()=>{portfolio.splice(+b.dataset.pdel,1);writeStore(STORE.portfolio,portfolio);renderTools()});
+ document.querySelectorAll("[data-wdel]").forEach(b=>b.onclick=()=>{watch.splice(+b.dataset.wdel,1);writeStore(STORE.watch,watch);renderTools()});
+}
+$("p-add").onclick=()=>{const symbol=$("p-symbol").value.trim().toUpperCase(),qty=Number($("p-qty").value),cost=Number($("p-cost").value);if(symbol&&qty>0&&cost>0){portfolio.push({symbol,qty,cost});writeStore(STORE.portfolio,portfolio);renderTools()}};
+$("w-add").onclick=()=>{const symbol=$("w-symbol").value.trim().toUpperCase(),target=Number($("w-target").value)||null;if(symbol&&!watch.some(x=>x.symbol===symbol)){watch.push({symbol,target});writeStore(STORE.watch,watch);renderTools()}};
+async function paperTrade(side){const symbol=$("t-symbol").value.trim().toUpperCase(),qty=Number($("t-qty").value);if(!symbol||qty<=0)return;try{const price=await currentPrice(symbol),pos=paper.positions.find(p=>p.symbol===symbol);if(side==="buy"){if(price*qty>paper.cash)throw Error("Not enough virtual cash.");paper.cash-=price*qty;if(pos){pos.price=(pos.price*pos.qty+price*qty)/(pos.qty+qty);pos.qty+=qty}else paper.positions.push({symbol,qty,price})}else{if(!pos||pos.qty<qty)throw Error("Not enough virtual shares.");paper.cash+=price*qty;pos.qty-=qty;if(!pos.qty)paper.positions=paper.positions.filter(p=>p!==pos)}paper.trades.unshift({symbol,side,qty,price,date:new Date().toISOString()});writeStore(STORE.paper,paper);renderTools()}catch(e){$("paper-list").textContent=e.message}}
+$("t-buy").onclick=()=>paperTrade("buy");$("t-sell").onclick=()=>paperTrade("sell");
+$("bt-run").onclick=async()=>{const el=$("backtest-result");el.textContent="Running…";try{const d=await api("/api/backtest?symbol="+encodeURIComponent($("bt-symbol").value.trim()));el.textContent="SMA20/SMA50 crossover · total return "+d.strategy_return_pct+"% · buy-and-hold "+d.buy_hold_return_pct+"% · trades "+d.trades+" · max drawdown "+d.max_drawdown_pct+"%. "+d.note}catch(e){el.textContent=e.message}};
+$("sector-run").onclick=async()=>{const el=$("sector-result");el.textContent="Analysing…";try{const d=await api("/api/sectors?market="+market+"&exchange="+$("exchange").value);el.innerHTML=d.sectors.map(s=>'<div>'+safe(s.sector)+' · avg 1M '+s.average_1m_pct+'% · '+s.stocks+' stocks</div>').join("")||"Sector data unavailable."}catch(e){el.textContent=e.message}};
+$("level-run").onclick=async()=>{const el=$("level-result");el.textContent="Loading…";try{const d=await api("/api/levels?symbol="+encodeURIComponent($("level-symbol").value.trim()));el.innerHTML="Support: "+d.support.map(fmt).join(", ")+"<br>Resistance: "+d.resistance.map(fmt).join(", ")}catch(e){el.textContent=e.message}};
+$("fin-run").onclick=async()=>{const el=$("fin-result");el.textContent="Reviewing…";try{const d=await api("/api/financial-review?symbol="+encodeURIComponent($("fin-symbol").value.trim()));el.innerHTML=d.findings.map(s=>'<div>'+safe(s)+'</div>').join("")}catch(e){el.textContent=e.message}};
+$("digest-run").onclick=async()=>{const el=$("digest-result");el.textContent="Summarising…";try{const d=await api("/api/news?symbol="+encodeURIComponent($("digest-symbol").value.trim()));el.innerHTML=d.news.slice(0,8).map(n=>'<article><b>'+safe(n.title)+'</b><small>'+safe(n.publisher)+' · '+safe(n.sentiment)+'</small></article>').join("")||"No headlines available."}catch(e){el.textContent=e.message}};
+async function checkAlerts(){for(const w of watch){if(!w.target)continue;try{const p=await currentPrice(w.symbol);if((p>=w.target)&&!w.alerted){w.alerted=true;if("Notification"in window&&Notification.permission==="granted")new Notification("StockPilot alert",{body:w.symbol+" reached "+p});else alert(w.symbol+" reached alert price "+w.target)}if(p<w.target)w.alerted=false}catch{}}writeStore(STORE.watch,watch)}
+if("Notification"in window&&Notification.permission==="default")Notification.requestPermission().catch(()=>{});
+setInterval(checkAlerts,60000);renderTools();
