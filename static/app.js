@@ -20,7 +20,9 @@ async function loadMarket(force = false) {
     const exchange = $("exchange").value;
     const url = API_BASE + "/api/scan?market=" + market + "&exchange=" + exchange + (force ? "&refresh=true" : "");
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 120000);
+    // The backend now makes one bounded provider request instead of many
+    // sequential batches. Fail visibly rather than leaving the screen spinning.
+    const timer = setTimeout(() => controller.abort(), 30000);
     let response;
     try {
       response = await fetch(url, {signal: controller.signal, cache: "no-store"});
