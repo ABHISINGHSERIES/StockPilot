@@ -1,3 +1,4 @@
+# Production smoke suite: live API checks plus browser interaction checks.
 import json
 import os
 import sys
