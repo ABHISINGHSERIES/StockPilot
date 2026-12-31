@@ -170,7 +170,7 @@ def stockanalysis_financial_metrics(symbol: str) -> dict[str, float]:
                 cells = row.find_all(["th", "td"])
                 if len(cells) < 2:
                     continue
-                label = re.sub(r"\\s+", " ", cells[0].get_text(" ", strip=True)).lower()
+                label = re.sub(r"\s+", " ", cells[0].get_text(" ", strip=True)).lower()
                 values = [parse_financial_number(cell.get_text(" ", strip=True)) for cell in cells[1:]]
                 values = [value for value in values if value is not None]
                 if not values:
