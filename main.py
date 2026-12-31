@@ -38,7 +38,86 @@ US = ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "AVGO", "TSLA",
 _cache: dict[str, Any] = {}
 _cache_at: dict[str, float] = {}
 _last_good: dict[str, Any] = {}
+_company_info_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_company_news_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 CACHE_SECONDS = 900
+COMPANY_CACHE_SECONDS = 1800
+
+SECTOR_BY_TICKER = {
+    "RELIANCE":"Energy", "ONGC":"Energy", "COALINDIA":"Energy", "NTPC":"Utilities", "POWERGRID":"Utilities",
+    "TCS":"Technology", "INFY":"Technology", "WIPRO":"Technology",
+    "HDFCBANK":"Financials", "ICICIBANK":"Financials", "SBIN":"Financials", "AXISBANK":"Financials",
+    "KOTAKBANK":"Financials", "BAJFINANCE":"Financials",
+    "ITC":"Consumer Staples", "HINDUNILVR":"Consumer Staples",
+    "BHARTIARTL":"Communication Services", "LT":"Industrials", "ADANIPORTS":"Industrials",
+    "MARUTI":"Consumer Discretionary", "TATAMOTORS":"Consumer Discretionary",
+    "SUNPHARMA":"Healthcare", "TATASTEEL":"Materials", "ULTRACEMCO":"Materials", "ASIANPAINT":"Materials",
+    "AAPL":"Technology", "MSFT":"Technology", "NVDA":"Technology", "GOOGL":"Communication Services",
+    "META":"Communication Services", "AVGO":"Technology", "ORCL":"Technology", "CRM":"Technology",
+    "CSCO":"Technology", "AMD":"Technology", "PLTR":"Technology", "INTC":"Technology",
+    "AMZN":"Consumer Discretionary", "TSLA":"Consumer Discretionary", "NFLX":"Communication Services",
+    "DIS":"Communication Services", "BRK-B":"Financials", "JPM":"Financials", "V":"Financials",
+    "MA":"Financials", "BAC":"Financials", "LLY":"Healthcare", "JNJ":"Healthcare", "ABBV":"Healthcare",
+    "WMT":"Consumer Staples", "COST":"Consumer Staples", "KO":"Consumer Staples", "PEP":"Consumer Staples",
+    "XOM":"Energy", "CVX":"Energy"
+}
+
+
+def ticker_base(symbol: str) -> str:
+    return symbol.upper().replace(".NS", "").replace(".BO", "")
+
+
+def company_info(symbol: str) -> tuple[dict[str, Any], str | None]:
+    key = symbol.upper().strip()
+    cached = _company_info_cache.get(key)
+    if cached and monotonic() - cached[0] < COMPANY_CACHE_SECONDS:
+        return cached[1], None
+    errors = []
+    info: dict[str, Any] = {}
+    try:
+        info = yf.Ticker(key).get_info() or {}
+    except Exception as exc:
+        errors.append(type(exc).__name__)
+    if not info:
+        queries = [key, ticker_base(key)]
+        for query in dict.fromkeys(queries):
+            try:
+                found = yf.Search(query, max_results=10)
+                quotes = getattr(found, "quotes", []) or []
+                exact = next((q for q in quotes if str(q.get("symbol", "")).upper() == key), None)
+                if exact is None:
+                    exact = next((q for q in quotes if ticker_base(str(q.get("symbol", ""))) == ticker_base(key)), None)
+                if exact:
+                    info = exact
+                    break
+            except Exception as exc:
+                errors.append(type(exc).__name__)
+    _company_info_cache[key] = (monotonic(), info)
+    return info, (", ".join(dict.fromkeys(errors)) if errors else None)
+
+
+def company_news_items(symbol: str) -> tuple[list[dict[str, Any]], str | None]:
+    key = symbol.upper().strip()
+    cached = _company_news_cache.get(key)
+    if cached and monotonic() - cached[0] < COMPANY_CACHE_SECONDS:
+        return cached[1], None
+    errors = []
+    items: list[dict[str, Any]] = []
+    try:
+        items = yf.Ticker(key).news or []
+    except Exception as exc:
+        errors.append(type(exc).__name__)
+    if not items:
+        for query in dict.fromkeys([key, ticker_base(key)]):
+            try:
+                found = yf.Search(query, max_results=12)
+                items = getattr(found, "news", []) or []
+                if items:
+                    break
+            except Exception as exc:
+                errors.append(type(exc).__name__)
+    _company_news_cache[key] = (monotonic(), items)
+    return items, (", ".join(dict.fromkeys(errors)) if errors else None)
 
 
 def rsi(series: pd.Series, period: int = 14) -> float:
@@ -315,32 +394,37 @@ def chart(symbol: str = Query(..., min_length=1, max_length=30),
 
 @app.get("/api/fundamentals")
 def fundamentals(symbol: str = Query(..., min_length=1, max_length=30)):
+    key = symbol.upper().strip()
     try:
-        info = yf.Ticker(symbol.upper().strip()).get_info()
-        if not info:
-            raise HTTPException(status_code=404, detail="Fundamental data not available.")
+        info, provider_error = company_info(key)
         keys = {
-            "company": info.get("longName") or info.get("shortName"),
-            "sector": info.get("sector"), "industry": info.get("industry"),
+            "company": info.get("longName") or info.get("shortName") or info.get("longname") or info.get("shortname"),
+            "sector": info.get("sector") or info.get("sectorDisp"),
+            "industry": info.get("industry") or info.get("industryDisp"),
             "market_cap": info.get("marketCap"), "pe_trailing": info.get("trailingPE"),
-            "pe_forward": info.get("forwardPE"), "eps": info.get("trailingEps"),
+            "pe_forward": info.get("forwardPE"), "eps": info.get("trailingEps") or info.get("epsTrailingTwelveMonths"),
             "revenue": info.get("totalRevenue"), "revenue_growth": info.get("revenueGrowth"),
             "profit_margin": info.get("profitMargins"), "debt_to_equity": info.get("debtToEquity"),
             "return_on_equity": info.get("returnOnEquity"), "free_cashflow": info.get("freeCashflow"),
-            "currency": info.get("currency")
+            "currency": info.get("currency") or info.get("financialCurrency")
         }
-        return {"symbol": symbol.upper(), "fundamentals": keys,
-                "data_note": "Company fundamentals are provider-reported, may be stale or missing, and are not audited by StockPilot."}
-    except HTTPException:
-        raise
+        available = any(value is not None for value in keys.values())
+        note = ("Yahoo Finance company metrics; some fields may be missing or stale. Not audited by StockPilot."
+                if available else
+                "Yahoo Finance temporarily withheld company fundamentals. No figures have been invented; retry later.")
+        return {"symbol": key, "fundamentals": keys, "available": available,
+                "provider_error": provider_error, "data_note": note}
     except Exception as exc:
-        raise HTTPException(status_code=503, detail="Fundamental data temporarily unavailable.") from exc
+        return {"symbol": key, "fundamentals": {}, "available": False,
+                "provider_error": type(exc).__name__,
+                "data_note": "Fundamental provider unavailable. No figures have been invented."}
 
 
 @app.get("/api/news")
 def stock_news(symbol: str = Query(..., min_length=1, max_length=30)):
+    key = symbol.upper().strip()
     try:
-        items = yf.Ticker(symbol.upper().strip()).news or []
+        items, provider_error = company_news_items(key)
         output = []
         positive = {"beat", "growth", "profit", "upgrade", "surge", "record", "gain", "strong", "wins"}
         negative = {"loss", "fall", "drop", "downgrade", "probe", "fraud", "debt", "weak", "miss", "cuts"}
@@ -353,11 +437,14 @@ def stock_news(symbol: str = Query(..., min_length=1, max_length=30)):
             link = canonical.get("url") or item.get("link")
             words = set(title.lower().replace(",", " ").replace(".", " ").split())
             sentiment = "Positive" if words & positive and not words & negative else ("Negative" if words & negative and not words & positive else "Mixed / unclear")
-            output.append({"title": title, "publisher": publisher, "url": link, "sentiment": sentiment})
-        return {"symbol": symbol.upper(), "news": output,
-                "sentiment_note": "Simple headline keyword tagging, not an AI opinion or verified investment signal."}
+            if title:
+                output.append({"title": title, "publisher": publisher, "url": link, "sentiment": sentiment})
+        return {"symbol": key, "news": output, "available": bool(output),
+                "provider_error": provider_error,
+                "sentiment_note": "Headline keyword tagging only; not an AI opinion or verified investment signal."}
     except Exception as exc:
-        raise HTTPException(status_code=503, detail="News feed temporarily unavailable.") from exc
+        return {"symbol": key, "news": [], "available": False, "provider_error": type(exc).__name__,
+                "sentiment_note": "News provider unavailable. No headlines have been invented."}
 
 
 @app.get("/api/backtest")
@@ -411,60 +498,51 @@ def levels(symbol: str = Query(..., min_length=1, max_length=30)):
 
 @app.get("/api/financial-review")
 def financial_review(symbol: str = Query(..., min_length=1, max_length=30)):
-    try:
-        info = yf.Ticker(symbol.upper().strip()).get_info()
-        if not info:
-            raise HTTPException(status_code=404, detail="Financial metrics unavailable.")
-        findings = []
-        margin = info.get("profitMargins")
-        roe = info.get("returnOnEquity")
-        debt = info.get("debtToEquity")
-        growth = info.get("revenueGrowth")
-        fcf = info.get("freeCashflow")
-        findings.append("Profit margin: " + (f"{margin*100:.1f}%" if margin is not None else "not reported"))
-        findings.append("Return on equity: " + (f"{roe*100:.1f}%" if roe is not None else "not reported"))
-        findings.append("Revenue growth: " + (f"{growth*100:.1f}%" if growth is not None else "not reported"))
-        findings.append("Debt/equity: " + (f"{debt:.1f}" if debt is not None else "not reported"))
-        findings.append("Free cash flow: " + (str(fcf) if fcf is not None else "not reported"))
-        flags = []
-        if margin is not None and margin < 0: flags.append("Negative reported profit margin")
-        if roe is not None and roe < 0: flags.append("Negative reported return on equity")
-        if debt is not None and debt > 200: flags.append("Elevated debt/equity ratio (above 200)")
-        if growth is not None and growth < 0: flags.append("Negative reported revenue growth")
-        if fcf is not None and fcf < 0: flags.append("Negative reported free cash flow")
-        findings.append("Flags: " + ("; ".join(flags) if flags else "No basic red flags from available fields"))
-        return {"symbol": symbol.upper(), "findings": findings,
-                "note": "Rule-based snapshot of Yahoo Finance fields, not AI analysis, audited statements or accounting advice."}
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail="Financial review temporarily unavailable.") from exc
+    key = symbol.upper().strip()
+    info, provider_error = company_info(key)
+    findings = []
+    margin = info.get("profitMargins")
+    roe = info.get("returnOnEquity")
+    debt = info.get("debtToEquity")
+    growth = info.get("revenueGrowth")
+    fcf = info.get("freeCashflow")
+    findings.append("Profit margin: " + (f"{margin*100:.1f}%" if margin is not None else "not reported"))
+    findings.append("Return on equity: " + (f"{roe*100:.1f}%" if roe is not None else "not reported"))
+    findings.append("Revenue growth: " + (f"{growth*100:.1f}%" if growth is not None else "not reported"))
+    findings.append("Debt/equity: " + (f"{debt:.1f}" if debt is not None else "not reported"))
+    findings.append("Free cash flow: " + (str(fcf) if fcf is not None else "not reported"))
+    flags = []
+    if margin is not None and margin < 0: flags.append("Negative reported profit margin")
+    if roe is not None and roe < 0: flags.append("Negative reported return on equity")
+    if debt is not None and debt > 200: flags.append("Elevated debt/equity ratio (above 200)")
+    if growth is not None and growth < 0: flags.append("Negative reported revenue growth")
+    if fcf is not None and fcf < 0: flags.append("Negative reported free cash flow")
+    findings.append("Flags: " + ("; ".join(flags) if flags else "No basic red flags from available fields"))
+    available = any(x is not None for x in (margin, roe, debt, growth, fcf))
+    if not available:
+        findings.append("Data status: provider did not supply these financial metrics; no values were estimated.")
+    return {"symbol": key, "findings": findings, "available": available,
+            "provider_error": provider_error,
+            "note": "Rule-based snapshot of provider-reported fields, not AI analysis, audited statements or accounting advice."}
 
 
 @app.get("/api/sectors")
 def sector_overview(market: str = Query("india", pattern="^(india|us)$"),
                     exchange: str = Query("NSE", pattern="^(NSE|BSE)$")):
-    # Sector labels are obtained from Yahoo Finance company metadata; cached scan data is not assumed.
-    symbols = INDIA.get(exchange, []) if market == "india" else US
+    # Reuse the market scan snapshot so sector analysis does not make dozens of extra Yahoo requests.
+    snapshot = scan(market, exchange if market == "india" else None)
     grouped: dict[str, list[float]] = {}
-    for symbol in symbols:
-        try:
-            info = yf.Ticker(symbol).get_info()
-            sector = info.get("sector") or "Unclassified"
-            hist = yf.Ticker(symbol).history(period="2mo", interval="1d", auto_adjust=True)
-            close = pd.to_numeric(hist.get("Close"), errors="coerce").dropna()
-            if len(close) >= 22:
-                grouped.setdefault(sector, []).append(float((close.iloc[-1]/close.iloc[-22]-1)*100))
-        except Exception:
-            continue
+    for item in snapshot.get("results", []):
+        sector = SECTOR_BY_TICKER.get(ticker_base(item["symbol"]), "Other")
+        grouped.setdefault(sector, []).append(float(item.get("change_1m_pct", 0.0)))
     result = [{"sector": key, "stocks": len(values),
-               "average_1m_pct": round(sum(values)/len(values),2)}
+               "average_1m_pct": round(sum(values)/len(values), 2)}
               for key, values in grouped.items() if values]
     result.sort(key=lambda x: x["average_1m_pct"], reverse=True)
     if not result:
-        raise HTTPException(status_code=503, detail="Sector data unavailable from provider.")
-    return {"market": market, "sectors": result,
-            "note": "Coverage is limited to StockPilot's curated ticker universe and available provider metadata."}
+        raise HTTPException(status_code=503, detail="Sector analysis needs a successful market scan first.")
+    return {"market": market, "sectors": result, "stale": bool(snapshot.get("stale", False)),
+            "note": "Sector labels are a maintained classification; performance is calculated from the available scan snapshot and may be stale or partial."}
 
 
 @app.get("/api/risk-review")
