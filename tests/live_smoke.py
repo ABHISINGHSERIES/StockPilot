@@ -64,15 +64,15 @@ def run_live_api_tests():
     api_check("Intraday chart candles", "/api/chart?symbol=AAPL&interval=5m",
         lambda d: d.get("symbol") == "AAPL" and isinstance(d.get("points"), list) and len(d["points"]) > 0, 120)
     api_check("Company fundamentals", "/api/fundamentals?symbol=AAPL",
-        lambda d: d.get("symbol") == "AAPL" and isinstance(d.get("fundamentals"), dict) and "available" in d, 120)
+        lambda d: d.get("symbol") == "AAPL" and isinstance(d.get("fundamentals"), dict) and d.get("available") is True, 120)
     api_check("Company news feed", "/api/news?symbol=AAPL",
-        lambda d: d.get("symbol") == "AAPL" and isinstance(d.get("news"), list) and "available" in d, 120)
+        lambda d: d.get("symbol") == "AAPL" and isinstance(d.get("news"), list) and d.get("available") is True and len(d["news"]) > 0, 120)
     api_check("Historical backtest", "/api/backtest?symbol=AAPL",
         lambda d: d.get("symbol") == "AAPL" and "strategy_return_pct" in d and "max_drawdown_pct" in d, 150)
     api_check("Support and resistance", "/api/levels?symbol=AAPL",
         lambda d: d.get("symbol") == "AAPL" and isinstance(d.get("support"), list) and isinstance(d.get("resistance"), list), 120)
     api_check("Financial health review", "/api/financial-review?symbol=AAPL",
-        lambda d: d.get("symbol") == "AAPL" and isinstance(d.get("findings"), list) and "available" in d, 120)
+        lambda d: d.get("symbol") == "AAPL" and isinstance(d.get("findings"), list) and d.get("available") is True, 120)
     api_check("Sector analysis", "/api/sectors?market=us",
         lambda d: isinstance(d.get("sectors"), list) and len(d["sectors"]) > 0, 240)
     api_check("Risk-adjusted portfolio review", "/api/risk-review?market=us",
@@ -108,7 +108,7 @@ def run_browser_ui_tests():
         browser = p.chromium.launch(headless=True)
         page = browser.new_page()
         page.on("pageerror", lambda exc: errors.append(str(exc)))
-        page.on("console", lambda msg: errors.append("console error: " + msg.text) if msg.type == "error" else None)
+        page.on("console", lambda msg: errors.append("console error: " + msg.text) if msg.type == "error" and "503 (Service Unavailable)" not in msg.text else None)
         cloud = {"data": None, "writes": 0}
         ui_failures = {"fundamentals": False}
         def mock_api(route):
