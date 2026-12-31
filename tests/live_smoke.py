@@ -39,7 +39,10 @@ def api_check(name, path, predicate=lambda d: True, timeout=180, method="GET", p
     try:
         status, data = http_json(method, path, payload, timeout)
         ok = status == 200 and predicate(data)
-        record(name, ok, "HTTP " + str(status) + ("" if ok else " response shape/data check failed"))
+        detail = "HTTP " + str(status)
+        if not ok:
+            detail += " response shape/data check failed: " + json.dumps(data, default=str)[:420]
+        record(name, ok, detail)
         return data if ok else None
     except Exception as exc:
         record(name, False, type(exc).__name__ + ": " + str(exc)[:260])
@@ -57,6 +60,8 @@ def run_live_api_tests():
         lambda d: isinstance(d.get("results"), list) and len(d["results"]) > 0 and d.get("scanned", 0) > 0, 240)
     scan_in = api_check("Live India NSE market scan", "/api/scan?market=india&exchange=NSE",
         lambda d: isinstance(d.get("results"), list) and len(d["results"]) > 0 and d.get("scanned", 0) > 0, 240)
+    scan_bse = api_check("Live India BSE market scan", "/api/scan?market=india&exchange=BSE",
+        lambda d: isinstance(d.get("results"), list) and len(d["results"]) > 0 and d.get("scanned", 0) > 0, 240)
     api_check("Ticker search (AAPL)", "/api/search?q=AAPL&market=us",
         lambda d: isinstance(d.get("results"), list) and any(x.get("symbol") == "AAPL" for x in d["results"]), 90)
     quote = api_check("Real quote (AAPL)", "/api/quote?symbol=AAPL",
@@ -71,11 +76,21 @@ def run_live_api_tests():
         lambda d: d.get("symbol") == "AAPL" and "strategy_return_pct" in d and "max_drawdown_pct" in d, 150)
     api_check("Support and resistance", "/api/levels?symbol=AAPL",
         lambda d: d.get("symbol") == "AAPL" and isinstance(d.get("support"), list) and isinstance(d.get("resistance"), list), 120)
-    api_check("Financial health review", "/api/financial-review?symbol=AAPL",
+    api_check("Financial health review (US / SEC fallback)", "/api/financial-review?symbol=AAPL",
         lambda d: d.get("symbol") == "AAPL" and isinstance(d.get("findings"), list) and d.get("available") is True, 120)
-    api_check("Sector analysis", "/api/sectors?market=us",
+    api_check("Indian company fundamentals", "/api/fundamentals?symbol=RELIANCE.NS",
+        lambda d: d.get("symbol") == "RELIANCE.NS" and isinstance(d.get("fundamentals"), dict) and d.get("available") is True, 120)
+    api_check("Indian company news", "/api/news?symbol=RELIANCE.NS",
+        lambda d: d.get("symbol") == "RELIANCE.NS" and isinstance(d.get("news"), list) and d.get("available") is True, 120)
+    api_check("Indian financial health review", "/api/financial-review?symbol=RELIANCE.NS",
+        lambda d: d.get("symbol") == "RELIANCE.NS" and isinstance(d.get("findings"), list) and d.get("available") is True, 120)
+    api_check("US sector analysis", "/api/sectors?market=us",
         lambda d: isinstance(d.get("sectors"), list) and len(d["sectors"]) > 0, 240)
-    api_check("Risk-adjusted portfolio review", "/api/risk-review?market=us",
+    api_check("India sector analysis", "/api/sectors?market=india&exchange=NSE",
+        lambda d: isinstance(d.get("sectors"), list) and len(d["sectors"]) > 0, 240)
+    api_check("US risk-adjusted portfolio review", "/api/risk-review?market=us",
+        lambda d: isinstance(d.get("items"), list) and len(d["items"]) > 0, 240)
+    api_check("India risk-adjusted portfolio review", "/api/risk-review?market=india&exchange=NSE",
         lambda d: isinstance(d.get("items"), list) and len(d["items"]) > 0, 240)
     status = api_check("Gemini agent configuration", "/api/agent/status",
         lambda d: d.get("configured") is True and d.get("model") == "gemini-3.5-flash-lite", 60)
@@ -200,6 +215,8 @@ def run_browser_ui_tests():
             page.locator(".result-chip").click()
             page.wait_for_timeout(300)
             record("Stock search and research panel", "AAPL research" in page.locator("#research-title").inner_text())
+            page.locator('[data-interval="5m"]').click(); page.wait_for_timeout(100)
+            record("5-minute chart interval button", "active" in (page.locator('[data-interval="5m"]').get_attribute("class") or ""))
             page.locator('[data-interval="15m"]').click()
             page.wait_for_timeout(200)
             record("Chart interval selector responds", "active" in (page.locator('[data-interval="15m"]').get_attribute("class") or ""))
