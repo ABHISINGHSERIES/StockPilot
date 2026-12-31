@@ -22,9 +22,18 @@ def http_json(method, path, payload=None, timeout=180):
     data = None if payload is None else json.dumps(payload).encode()
     headers = {"Accept": "application/json", "Content-Type": "application/json"}
     req = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=timeout) as response:
-        raw = response.read()
-        return response.status, json.loads(raw.decode()) if raw else {}
+    attempts = 4 if path.startswith(("/api/health", "/api/universe", "/api/scan")) else 1
+    for attempt in range(attempts):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as response:
+                raw = response.read()
+                return response.status, json.loads(raw.decode()) if raw else {}
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")[:700]
+            if exc.code == 502 and attempt + 1 < attempts:
+                time.sleep(5)
+                continue
+            raise RuntimeError("HTTP %s: %s" % (exc.code, body)) from exc
 
 def api_check(name, path, predicate=lambda d: True, timeout=180, method="GET", payload=None):
     try:
@@ -101,6 +110,7 @@ def run_browser_ui_tests():
         page.on("pageerror", lambda exc: errors.append(str(exc)))
         page.on("console", lambda msg: errors.append("console error: " + msg.text) if msg.type == "error" else None)
         cloud = {"data": None, "writes": 0}
+        ui_failures = {"fundamentals": False}
         def mock_api(route):
             url = route.request.url
             path = url.split("/api/", 1)[-1]
@@ -122,6 +132,8 @@ def run_browser_ui_tests():
             elif path.startswith("chart"):
                 data={"symbol":"AAPL","interval":"5m","points":[{"time":now,"close":100.0,"volume":1000},{"time":now,"close":101.0,"volume":1200}],"data_note":"Fixture chart"}
             elif path.startswith("fundamentals"):
+                if ui_failures["fundamentals"]:
+                    route.fulfill(status=503, content_type="application/json", body=json.dumps({"detail":"Fixture fundamentals unavailable"})); return
                 data={"symbol":"AAPL","fundamentals":{"sector":"Technology","industry":"Consumer Electronics","market_cap":1000000,"pe_trailing":25,"pe_forward":22,"eps":4,"revenue":100000,"revenue_growth":0.1,"profit_margin":0.2,"debt_to_equity":1,"return_on_equity":0.3,"free_cashflow":1000,"currency":"USD"}}
             elif path.startswith("news"):
                 data={"symbol":"AAPL","news":[{"title":"Fixture headline","publisher":"Test source","url":"https://example.com","sentiment":"Mixed / unclear"}]}
@@ -176,6 +188,8 @@ def run_browser_ui_tests():
             page.locator('[data-market="us"]').click()
             page.wait_for_timeout(200)
             record("US market tab switches", "active" in (page.locator('[data-market="us"]').get_attribute("class") or ""))
+            page.locator('[data-market="india"]').click()
+            page.wait_for_timeout(200)
             page.locator("#exchange").select_option("BSE")
             page.locator("#refresh").click()
             page.wait_for_timeout(200)
@@ -189,6 +203,10 @@ def run_browser_ui_tests():
             page.locator('[data-interval="15m"]').click()
             page.wait_for_timeout(200)
             record("Chart interval selector responds", "active" in (page.locator('[data-interval="15m"]').get_attribute("class") or ""))
+            ui_failures["fundamentals"] = True
+            page.locator("#search-btn").click(); page.wait_for_timeout(300)
+            record("Research panels fail independently", "Fundamentals unavailable" in page.locator("#fundamentals").inner_text() and "Fixture chart" in page.locator("#chart-note").inner_text() and "Fixture headline" in page.locator("#news").inner_text())
+            ui_failures["fundamentals"] = False
             page.locator("#p-symbol").fill("AAPL"); page.locator("#p-qty").fill("1"); page.locator("#p-cost").fill("90")
             page.locator("#p-add").click()
             record("Portfolio add button", "AAPL" in page.locator("#portfolio-list").inner_text())
@@ -224,6 +242,10 @@ def run_browser_ui_tests():
             page.locator("#auth-signin").click(); page.wait_for_timeout(350)
             record("Account sign-in UI flow", "Signed in" in page.locator("#auth-state").inner_text())
             record("Portfolio/watchlist/paper cloud payload", isinstance(cloud["data"], dict) and all(k in cloud["data"] for k in ("portfolio","watch","paper")))
+            page.locator("[data-pdel]").click(); page.wait_for_timeout(150)
+            record("Portfolio remove button", "No holdings yet" in page.locator("#portfolio-list").inner_text())
+            page.locator("[data-wdel]").click(); page.wait_for_timeout(150)
+            record("Watchlist remove button", "No watchlist items" in page.locator("#watchlist").inner_text())
             record("No browser JavaScript errors", len(errors) == 0, "; ".join(errors[:4]))
         except Exception as exc:
             record("Browser interaction suite completed", False, type(exc).__name__ + ": " + str(exc)[:300])
