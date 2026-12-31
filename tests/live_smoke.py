@@ -1,3 +1,4 @@
+# Re-run full production tests after the StockAnalysis financial fallback deployment.
 # Verify the latest deployed SEC and Screener fallbacks.
 # Production smoke suite: live API checks plus browser interaction checks.
 import json
@@ -42,7 +43,7 @@ def api_check(name, path, predicate=lambda d: True, timeout=180, method="GET", p
         ok = status == 200 and predicate(data)
         detail = "HTTP " + str(status)
         if not ok:
-            detail += " response shape/data check failed: " + json.dumps(data, default=str)[:420]
+            detail += " response shape/data check failed: " + json.dumps(data, default=str)[:1000]
         record(name, ok, detail)
         return data if ok else None
     except Exception as exc:
@@ -77,7 +78,7 @@ def run_live_api_tests():
         lambda d: d.get("symbol") == "AAPL" and "strategy_return_pct" in d and "max_drawdown_pct" in d, 150)
     api_check("Support and resistance", "/api/levels?symbol=AAPL",
         lambda d: d.get("symbol") == "AAPL" and isinstance(d.get("support"), list) and isinstance(d.get("resistance"), list), 120)
-    api_check("Financial health review (US / SEC fallback)", "/api/financial-review?symbol=AAPL",
+    api_check("Financial health review (US / SEC + StockAnalysis)", "/api/financial-review?symbol=AAPL",
         lambda d: d.get("symbol") == "AAPL" and isinstance(d.get("findings"), list) and d.get("available") is True, 120)
     api_check("Indian company fundamentals", "/api/fundamentals?symbol=RELIANCE.NS",
         lambda d: d.get("symbol") == "RELIANCE.NS" and isinstance(d.get("fundamentals"), dict) and d.get("available") is True, 120)
