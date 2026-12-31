@@ -6,12 +6,15 @@ import urllib.error
 import urllib.request
 from time import monotonic, sleep
 from typing import Any
+from collections import defaultdict, deque
+from threading import Lock
 
 import numpy as np
 import pandas as pd
 import yfinance as yf
 from bs4 import BeautifulSoup
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -20,6 +23,50 @@ from fastapi.staticfiles import StaticFiles
 app = FastAPI(title="StockPilot AI", version="1.1.0",
               description="Educational daily stock research for Indian and US markets.")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+# Best-effort per-client API throttling. Limits are per running instance and reset on restart.
+_RATE_WINDOW_SECONDS = 60.0
+_RATE_LIMITS = {"default": 60, "agent_chat": 5}
+_rate_buckets: dict[str, deque[float]] = defaultdict(deque)
+_rate_lock = Lock()
+
+
+@app.middleware("http")
+async def api_rate_limit(request: Request, call_next):
+    path = request.url.path
+    if not path.startswith("/api/"):
+        return await call_next(request)
+
+    client_ip = request.client.host if request.client else "unknown"
+    scope = "agent_chat" if path == "/api/agent/chat" else "default"
+    limit = _RATE_LIMITS[scope]
+    key = f"{client_ip}:{scope}"
+    now = monotonic()
+
+    with _rate_lock:
+        bucket = _rate_buckets[key]
+        while bucket and now - bucket[0] >= _RATE_WINDOW_SECONDS:
+            bucket.popleft()
+        if len(bucket) >= limit:
+            retry_after = max(1, int(_RATE_WINDOW_SECONDS - (now - bucket[0])))
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Too many requests. Please wait before trying again."},
+                headers={"Retry-After": str(retry_after)},
+            )
+        bucket.append(now)
+
+        # Keep the in-memory limiter bounded during long-running deployments.
+        if len(_rate_buckets) > 10000:
+            expired_before = now - _RATE_WINDOW_SECONDS
+            for bucket_key in list(_rate_buckets):
+                entries = _rate_buckets[bucket_key]
+                while entries and entries[0] < expired_before:
+                    entries.popleft()
+                if not entries:
+                    _rate_buckets.pop(bucket_key, None)
+
+    return await call_next(request)
 
 INDIA = {
     "NSE": ["RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "ICICIBANK.NS", "INFY.NS",
