@@ -136,26 +136,56 @@ async function loadResearch(symbol) {
   $("chart-note").textContent = "Loading " + chartInterval + " candles…";
   $("fundamentals").textContent = "Loading fundamentals…";
   $("news").textContent = "Loading news…";
-  try {
-    const [chart, fundamentals, news] = await Promise.all([
-      api("/api/chart?symbol="+encodeURIComponent(symbol)+"&interval="+chartInterval),
-      api("/api/fundamentals?symbol="+encodeURIComponent(symbol)),
-      api("/api/news?symbol="+encodeURIComponent(symbol))
-    ]);
-    drawChart(chart.points);
-    $("chart-note").textContent = chart.data_note;
-    const f=fundamentals.fundamentals;
-    const money=v=>v==null?"N/A":Number(v).toLocaleString(undefined,{maximumFractionDigits:2});
+
+  // Load each panel independently: a Yahoo Finance failure in one panel must not
+  // hide a successful chart or another available research section.
+  const results = await Promise.allSettled([
+    api("/api/chart?symbol="+encodeURIComponent(symbol)+"&interval="+chartInterval),
+    api("/api/fundamentals?symbol="+encodeURIComponent(symbol)),
+    api("/api/news?symbol="+encodeURIComponent(symbol))
+  ]);
+
+  const [chartResult, fundamentalsResult, newsResult] = results;
+  if (chartResult.status === "fulfilled") {
+    const chart = chartResult.value;
+    drawChart(chart.points || []);
+    $("chart-note").textContent = chart.data_note || "Latest available chart data.";
+  } else {
+    $("chart-note").textContent = "Chart unavailable: " + chartResult.reason.message;
+  }
+
+  if (fundamentalsResult.status === "fulfilled") {
+    const data = fundamentalsResult.value;
+    const f = data.fundamentals || {};
+    const money = v => v == null ? "N/A" : Number(v).toLocaleString(undefined,{maximumFractionDigits:2});
     $("fundamentals").innerHTML = Object.entries({
-      Sector:f.sector, Industry:f.industry, "Market cap":money(f.market_cap), "P/E (TTM)":money(f.pe_trailing),
+      Company:f.company || "N/A", Sector:f.sector || "N/A", Industry:f.industry || "N/A",
+      "Market cap":money(f.market_cap), "P/E (TTM)":money(f.pe_trailing),
       "Forward P/E":money(f.pe_forward), EPS:money(f.eps), Revenue:money(f.revenue),
       "Revenue growth":f.revenue_growth==null?"N/A":(f.revenue_growth*100).toFixed(1)+"%",
       "Profit margin":f.profit_margin==null?"N/A":(f.profit_margin*100).toFixed(1)+"%",
-      "Debt / equity":money(f.debt_to_equity), "Return on equity":f.return_on_equity==null?"N/A":(f.return_on_equity*100).toFixed(1)+"%"
-    }).map(([k,v])=>'<div><span>'+k+'</span><b>'+v+'</b></div>').join("") + '<small>'+fundamentals.data_note+'</small>';
-    $("news").innerHTML = news.news.length ? news.news.map(n=>'<article><b>'+n.title+'</b><small>'+n.publisher+' · '+n.sentiment+'</small>'+(n.url?'<a href="'+n.url+'" target="_blank" rel="noopener">Read story ↗</a>':'')+'</article>').join("") : "No headlines returned.";
-  } catch(e) { $("chart-note").textContent=e.message; $("fundamentals").textContent=e.message; $("news").textContent=e.message; }
+      "Debt / equity":money(f.debt_to_equity),
+      "Return on equity":f.return_on_equity==null?"N/A":(f.return_on_equity*100).toFixed(1)+"%"
+    }).map(([k,v])=>'<div><span>'+safe(k)+'</span><b>'+safe(v)+'</b></div>').join("")
+      + '<small>'+safe(data.data_note || (data.available ? "Provider metrics." : "Fundamental metrics are temporarily unavailable."))+'</small>';
+  } else {
+    $("fundamentals").textContent = "Fundamentals unavailable: " + fundamentalsResult.reason.message;
+  }
+
+  if (newsResult.status === "fulfilled") {
+    const data = newsResult.value;
+    const headlines = data.news || [];
+    $("news").innerHTML = headlines.length ? headlines.map(n => {
+      const url = typeof n.url === "string" && /^https?:\/\//i.test(n.url) ? n.url : "";
+      return '<article><b>'+safe(n.title || "Untitled headline")+'</b><small>'
+        +safe(n.publisher || "News source")+' · '+safe(n.sentiment || "Unclassified")
+        +'</small>'+(url?'<a href="'+safe(url)+'" target="_blank" rel="noopener">Read story ↗</a>':'')+'</article>';
+    }).join("") : safe(data.sentiment_note || "No headlines are currently available from the provider.");
+  } else {
+    $("news").textContent = "News unavailable: " + newsResult.reason.message;
+  }
 }
+
 function drawChart(points) {
   const c=$("price-chart"), ctx=c.getContext("2d"), w=c.clientWidth||600, h=180, dpr=window.devicePixelRatio||1;
   c.width=w*dpr; c.height=h*dpr; ctx.scale(dpr,dpr); ctx.clearRect(0,0,w,h);
