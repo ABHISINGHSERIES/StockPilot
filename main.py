@@ -44,6 +44,7 @@ _company_news_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _sec_financial_cache: dict[str, tuple[float, dict[str, float]]] = {}
 _sec_error_cache: dict[str, str] = {}
 _screener_cache: dict[str, tuple[float, dict[str, float]]] = {}
+_stockanalysis_cache: dict[str, tuple[float, dict[str, float]]] = {}
 _company_info_error_cache: dict[str, str | None] = {}
 CACHE_SECONDS = 900
 COMPANY_CACHE_SECONDS = 1800
@@ -145,6 +146,53 @@ def parse_financial_number(value: str) -> float | None:
     cleaned = value.replace(",", "").replace("%", "").replace("₹", "").strip()
     match = re.search(r"-?\d+(?:\.\d+)?", cleaned)
     return float(match.group(0)) if match else None
+
+
+def stockanalysis_financial_metrics(symbol: str) -> dict[str, float]:
+    base = ticker_base(symbol).lower()
+    if symbol.upper().endswith((".NS", ".BO")):
+        return {}
+    cached = _stockanalysis_cache.get(base)
+    if cached and monotonic() - cached[0] < SEC_CACHE_SECONDS:
+        return cached[1]
+    metrics: dict[str, float] = {}
+    try:
+        url = f"https://stockanalysis.com/stocks/{base}/financials/"
+        req = urllib.request.Request(url, headers={
+            "User-Agent": "Mozilla/5.0 StockPilot/1.0",
+            "Accept": "text/html,application/xhtml+xml"
+        })
+        with urllib.request.urlopen(req, timeout=18) as response:
+            page = response.read().decode("utf-8", errors="replace")
+        soup = BeautifulSoup(page, "html.parser")
+        for table in soup.find_all("table"):
+            for row in table.find_all("tr"):
+                cells = row.find_all(["th", "td"])
+                if len(cells) < 2:
+                    continue
+                label = re.sub(r"\\s+", " ", cells[0].get_text(" ", strip=True)).lower()
+                values = [parse_financial_number(cell.get_text(" ", strip=True)) for cell in cells[1:]]
+                values = [value for value in values if value is not None]
+                if not values:
+                    continue
+                value = values[0]
+                if label.startswith("revenue") and "growth" not in label:
+                    metrics["totalRevenue"] = value * 1_000_000
+                elif "revenue growth" in label:
+                    metrics["revenueGrowth"] = value / 100
+                elif "profit margin" in label:
+                    metrics["profitMargins"] = value / 100
+                elif label.startswith("free cash flow") and "growth" not in label:
+                    metrics["freeCashflow"] = value * 1_000_000
+                elif label.startswith("return on equity") or label == "roe":
+                    metrics["returnOnEquity"] = value / 100
+                elif "debt/equity" in label or "debt to equity" in label:
+                    metrics["debtToEquity"] = value
+        metrics["currency"] = "USD"
+    except Exception:
+        metrics = {}
+    _stockanalysis_cache[base] = (monotonic(), metrics)
+    return metrics
 
 
 def screener_financial_metrics(symbol: str) -> dict[str, float]:
@@ -286,8 +334,12 @@ def company_info(symbol: str) -> tuple[dict[str, Any], str | None]:
         for field in ("totalRevenue", "revenueGrowth", "profitMargins", "returnOnEquity", "debtToEquity", "freeCashflow"):
             if info.get(field) is None and field in sec:
                 info[field] = sec[field]
-        if not sec and ticker_base(key) in SEC_CIK_BY_TICKER:
-            errors.append("SEC fallback: " + _sec_error_cache.get(ticker_base(key), "no recognized metrics"))
+        stockanalysis = stockanalysis_financial_metrics(key)
+        for field, value in stockanalysis.items():
+            if info.get(field) is None:
+                info[field] = value
+        if not sec and not stockanalysis and ticker_base(key) in SEC_CIK_BY_TICKER:
+            errors.append("SEC fallback: " + _sec_error_cache.get(ticker_base(key), "no recognized metrics") + "; StockAnalysis fallback unavailable")
 
     error_text = ", ".join(dict.fromkeys(errors)) if errors else None
     _company_info_cache[key] = (monotonic(), info)
