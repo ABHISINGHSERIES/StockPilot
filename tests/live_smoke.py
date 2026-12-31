@@ -64,21 +64,21 @@ def run_live_api_tests():
     api_check("Intraday chart candles", "/api/chart?symbol=AAPL&interval=5m",
         lambda d: d.get("symbol") == "AAPL" and isinstance(d.get("points"), list) and len(d["points"]) > 0, 120)
     api_check("Company fundamentals", "/api/fundamentals?symbol=AAPL",
-        lambda d: d.get("symbol") == "AAPL" and isinstance(d.get("fundamentals"), dict), 120)
+        lambda d: d.get("symbol") == "AAPL" and isinstance(d.get("fundamentals"), dict) and "available" in d, 120)
     api_check("Company news feed", "/api/news?symbol=AAPL",
-        lambda d: d.get("symbol") == "AAPL" and isinstance(d.get("news"), list), 120)
+        lambda d: d.get("symbol") == "AAPL" and isinstance(d.get("news"), list) and "available" in d, 120)
     api_check("Historical backtest", "/api/backtest?symbol=AAPL",
         lambda d: d.get("symbol") == "AAPL" and "strategy_return_pct" in d and "max_drawdown_pct" in d, 150)
     api_check("Support and resistance", "/api/levels?symbol=AAPL",
         lambda d: d.get("symbol") == "AAPL" and isinstance(d.get("support"), list) and isinstance(d.get("resistance"), list), 120)
     api_check("Financial health review", "/api/financial-review?symbol=AAPL",
-        lambda d: d.get("symbol") == "AAPL" and isinstance(d.get("findings"), list), 120)
+        lambda d: d.get("symbol") == "AAPL" and isinstance(d.get("findings"), list) and "available" in d, 120)
     api_check("Sector analysis", "/api/sectors?market=us",
         lambda d: isinstance(d.get("sectors"), list) and len(d["sectors"]) > 0, 240)
     api_check("Risk-adjusted portfolio review", "/api/risk-review?market=us",
         lambda d: isinstance(d.get("items"), list) and len(d["items"]) > 0, 240)
     status = api_check("Gemini agent configuration", "/api/agent/status",
-        lambda d: d.get("configured") is True and bool(d.get("model")), 60)
+        lambda d: d.get("configured") is True and d.get("model") == "gemini-3.5-flash-lite", 60)
     if status:
         api_check("Real Gemini AI response", "/api/agent/chat",
             lambda d: isinstance(d.get("answer"), str) and len(d["answer"].strip()) > 15 and d.get("model"),
