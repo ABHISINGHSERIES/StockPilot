@@ -176,13 +176,13 @@ def stockanalysis_financial_metrics(symbol: str) -> dict[str, float]:
                 if not values:
                     continue
                 value = values[0]
-                if label.startswith("revenue") and "growth" not in label:
+                if label.startswith("revenue revenue") or (label.startswith("revenue") and "growth" not in label):
                     metrics["totalRevenue"] = value * 1_000_000
-                elif "revenue growth" in label:
+                elif label.startswith("revenue growth"):
                     metrics["revenueGrowth"] = value / 100
                 elif "profit margin" in label:
                     metrics["profitMargins"] = value / 100
-                elif label.startswith("free cash flow") and "growth" not in label:
+                elif label.startswith("free cash flow free cash flow") or (label.startswith("free cash flow") and "growth" not in label):
                     metrics["freeCashflow"] = value * 1_000_000
                 elif label.startswith("return on equity") or label == "roe":
                     metrics["returnOnEquity"] = value / 100
