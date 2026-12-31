@@ -40,8 +40,98 @@ _cache_at: dict[str, float] = {}
 _last_good: dict[str, Any] = {}
 _company_info_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _company_news_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_sec_financial_cache: dict[str, tuple[float, dict[str, float]]] = {}
 CACHE_SECONDS = 900
 COMPANY_CACHE_SECONDS = 1800
+SEC_CACHE_SECONDS = 86400
+
+SEC_CIK_BY_TICKER = {
+    "AAPL":"0000320193", "MSFT":"0000789019", "NVDA":"0001045810", "AMZN":"0001018724",
+    "GOOGL":"0001652044", "META":"0001326801", "AVGO":"0001730168", "TSLA":"0001318605",
+    "BRK-B":"0001067983", "LLY":"0000059478", "JPM":"0000019617", "V":"0001403161",
+    "WMT":"0000104169", "XOM":"0000034088", "MA":"0001141391", "COST":"0000909832",
+    "NFLX":"0001065280", "ORCL":"0001341439", "JNJ":"0000200406", "PLTR":"0001321655",
+    "AMD":"0000002488", "BAC":"0000070858", "CRM":"0001108524", "CVX":"0000093410",
+    "KO":"0000021344", "PEP":"0000077476", "CSCO":"0000858877", "ABBV":"0001551152",
+    "INTC":"0000050863", "DIS":"0001744489"
+}
+
+
+def sec_financial_metrics(symbol: str) -> dict[str, float]:
+    base = ticker_base(symbol)
+    cik = SEC_CIK_BY_TICKER.get(base)
+    if not cik:
+        return {}
+    cached = _sec_financial_cache.get(base)
+    if cached and monotonic() - cached[0] < SEC_CACHE_SECONDS:
+        return cached[1]
+    metrics: dict[str, float] = {}
+    try:
+        url = f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
+        req = urllib.request.Request(url, headers={
+            "User-Agent": "StockPilot/1.0 (https://github.com/ABHISINGHSERIES/StockPilot)",
+            "Accept": "application/json"
+        })
+        with urllib.request.urlopen(req, timeout=18) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        gaap = payload.get("facts", {}).get("us-gaap", {})
+
+        def annual_values(tags: list[str]) -> list[float]:
+            for tag in tags:
+                fact = gaap.get(tag) or {}
+                units = fact.get("units", {})
+                values = units.get("USD", [])
+                selected = []
+                for item in values:
+                    if item.get("form") not in ("10-K", "10-K/A"):
+                        continue
+                    if item.get("fp") not in (None, "FY"):
+                        continue
+                    start, end = item.get("start"), item.get("end")
+                    if start and end:
+                        try:
+                            duration = (datetime.fromisoformat(end) - datetime.fromisoformat(start)).days
+                            if not 300 <= duration <= 400:
+                                continue
+                        except Exception:
+                            continue
+                    selected.append(item)
+                by_end: dict[str, dict[str, Any]] = {}
+                for item in sorted(selected, key=lambda x: (x.get("end", ""), x.get("filed", ""))):
+                    by_end[item.get("end", "")] = item
+                ordered = sorted(by_end.values(), key=lambda x: x.get("end", ""), reverse=True)
+                if ordered:
+                    return [float(item["val"]) for item in ordered[:3] if item.get("val") is not None]
+            return []
+
+        revenue = annual_values(["RevenueFromContractWithCustomerExcludingAssessedTax", "SalesRevenueNet", "Revenues"])
+        net_income = annual_values(["NetIncomeLoss", "ProfitLoss"])
+        equity = annual_values(["StockholdersEquity"])
+        debt_current = annual_values(["LongTermDebtCurrent", "ShortTermBorrowings"])
+        debt_noncurrent = annual_values(["LongTermDebtNoncurrent", "LongTermDebt"])
+        operating_cash = annual_values(["NetCashProvidedByUsedInOperatingActivities"])
+        capex = annual_values(["PaymentsToAcquirePropertyPlantAndEquipment"])
+
+        if revenue:
+            metrics["totalRevenue"] = revenue[0]
+            if len(revenue) > 1 and revenue[1]:
+                metrics["revenueGrowth"] = (revenue[0] / revenue[1]) - 1
+        if net_income and revenue and revenue[0]:
+            metrics["profitMargins"] = net_income[0] / revenue[0]
+        if net_income and equity and equity[0]:
+            denominator = (equity[0] + equity[1]) / 2 if len(equity) > 1 else equity[0]
+            if denominator:
+                metrics["returnOnEquity"] = net_income[0] / denominator
+        if equity:
+            total_debt = (debt_current[0] if debt_current else 0) + (debt_noncurrent[0] if debt_noncurrent else 0)
+            if total_debt:
+                metrics["debtToEquity"] = (total_debt / equity[0]) * 100
+        if operating_cash and capex:
+            metrics["freeCashflow"] = operating_cash[0] - capex[0]
+    except Exception:
+        metrics = {}
+    _sec_financial_cache[base] = (monotonic(), metrics)
+    return metrics
 
 SECTOR_BY_TICKER = {
     "RELIANCE":"Energy", "ONGC":"Energy", "COALINDIA":"Energy", "NTPC":"Utilities", "POWERGRID":"Utilities",
@@ -92,6 +182,16 @@ def company_info(symbol: str) -> tuple[dict[str, Any], str | None]:
                     break
             except Exception as exc:
                 errors.append(type(exc).__name__)
+    # For US-listed companies, supplement Yahoo's limited quote metadata with
+    # reported annual facts from the SEC's public XBRL company-facts API.
+    sec = sec_financial_metrics(key)
+    for field, value in {
+        "totalRevenue": "totalRevenue", "revenueGrowth": "revenueGrowth",
+        "profitMargins": "profitMargins", "returnOnEquity": "returnOnEquity",
+        "debtToEquity": "debtToEquity", "freeCashflow": "freeCashflow"
+    }.items():
+        if info.get(field) is None and value in sec:
+            info[field] = sec[value]
     _company_info_cache[key] = (monotonic(), info)
     return info, (", ".join(dict.fromkeys(errors)) if errors else None)
 
