@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import yfinance as yf
+from bs4 import BeautifulSoup
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 from fastapi.middleware.cors import CORSMiddleware
@@ -41,6 +42,9 @@ _last_good: dict[str, Any] = {}
 _company_info_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _company_news_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _sec_financial_cache: dict[str, tuple[float, dict[str, float]]] = {}
+_sec_error_cache: dict[str, str] = {}
+_screener_cache: dict[str, tuple[float, dict[str, float]]] = {}
+_company_info_error_cache: dict[str, str | None] = {}
 CACHE_SECONDS = 900
 COMPANY_CACHE_SECONDS = 1800
 SEC_CACHE_SECONDS = 86400
@@ -128,9 +132,96 @@ def sec_financial_metrics(symbol: str) -> dict[str, float]:
                 metrics["debtToEquity"] = (total_debt / equity[0]) * 100
         if operating_cash and capex:
             metrics["freeCashflow"] = operating_cash[0] - capex[0]
+    except Exception as exc:
+        metrics = {}
+        _sec_error_cache[base] = type(exc).__name__ + ": " + str(exc)[:180]
+    if not metrics and base not in _sec_error_cache:
+        _sec_error_cache[base] = "SEC response contained no recognized annual XBRL metrics"
+    _sec_financial_cache[base] = (monotonic(), metrics)
+    return metrics
+
+
+def parse_financial_number(value: str) -> float | None:
+    cleaned = value.replace(",", "").replace("%", "").replace("₹", "").strip()
+    match = re.search(r"-?\d+(?:\.\d+)?", cleaned)
+    return float(match.group(0)) if match else None
+
+
+def screener_financial_metrics(symbol: str) -> dict[str, float]:
+    base = ticker_base(symbol)
+    if not symbol.upper().endswith((".NS", ".BO")):
+        return {}
+    cached = _screener_cache.get(base)
+    if cached and monotonic() - cached[0] < SEC_CACHE_SECONDS:
+        return cached[1]
+    metrics: dict[str, float] = {}
+    try:
+        url = f"https://www.screener.in/company/{base}/consolidated/"
+        req = urllib.request.Request(url, headers={
+            "User-Agent": "Mozilla/5.0 StockPilot/1.0",
+            "Accept": "text/html,application/xhtml+xml"
+        })
+        with urllib.request.urlopen(req, timeout=18) as response:
+            page = response.read().decode("utf-8", errors="replace")
+        soup = BeautifulSoup(page, "html.parser")
+        ratios: dict[str, float] = {}
+        for item in soup.select("#top-ratios li"):
+            name = item.select_one(".name")
+            number = item.select_one(".number")
+            if name and number:
+                value = parse_financial_number(number.get_text(" ", strip=True))
+                if value is not None:
+                    ratios[name.get_text(" ", strip=True).lower()] = value
+
+        def table_row(section_id: str, label: str) -> list[float]:
+            section = soup.select_one("#" + section_id)
+            if not section:
+                return []
+            for row in section.select("tr"):
+                cells = row.find_all(["th", "td"])
+                if not cells:
+                    continue
+                row_label = cells[0].get_text(" ", strip=True).lower().replace("+", "").strip()
+                if row_label == label.lower():
+                    values = [parse_financial_number(cell.get_text(" ", strip=True)) for cell in cells[1:]]
+                    return [v for v in values if v is not None]
+            return []
+
+        market_cap = ratios.get("market cap")
+        pe = ratios.get("stock p/e")
+        book = ratios.get("book value")
+        dividend = ratios.get("dividend yield")
+        roe = ratios.get("roe")
+        roce = ratios.get("roce")
+        if market_cap is not None: metrics["marketCap"] = market_cap * 10_000_000
+        if pe is not None: metrics["trailingPE"] = pe
+        if book is not None: metrics["bookValue"] = book
+        if dividend is not None: metrics["dividendYield"] = dividend / 100
+        if roe is not None: metrics["returnOnEquity"] = roe / 100
+        if roce is not None: metrics["returnOnCapitalEmployed"] = roce / 100
+
+        sales = table_row("profit-loss", "sales")
+        profit = table_row("profit-loss", "net profit")
+        if sales:
+            metrics["totalRevenue"] = sales[-1] * 10_000_000
+            if len(sales) > 1 and sales[-2]:
+                metrics["revenueGrowth"] = sales[-1] / sales[-2] - 1
+        if sales and profit and sales[-1]:
+            metrics["profitMargins"] = profit[-1] / sales[-1]
+        borrowings = table_row("balance-sheet", "borrowings")
+        equity_capital = table_row("balance-sheet", "equity capital")
+        reserves = table_row("balance-sheet", "reserves")
+        if borrowings and equity_capital and reserves:
+            total_equity = equity_capital[-1] + reserves[-1]
+            if total_equity:
+                metrics["debtToEquity"] = borrowings[-1] / total_equity * 100
+        free_cash_flow = table_row("cash-flow", "free cash flow")
+        if free_cash_flow:
+            metrics["freeCashflow"] = free_cash_flow[-1] * 10_000_000
+        metrics["currency"] = "INR"
     except Exception:
         metrics = {}
-    _sec_financial_cache[base] = (monotonic(), metrics)
+    _screener_cache[base] = (monotonic(), metrics)
     return metrics
 
 SECTOR_BY_TICKER = {
@@ -161,7 +252,7 @@ def company_info(symbol: str) -> tuple[dict[str, Any], str | None]:
     key = symbol.upper().strip()
     cached = _company_info_cache.get(key)
     if cached and monotonic() - cached[0] < COMPANY_CACHE_SECONDS:
-        return cached[1], None
+        return cached[1], _company_info_error_cache.get(key)
     errors = []
     info: dict[str, Any] = {}
     try:
@@ -182,18 +273,26 @@ def company_info(symbol: str) -> tuple[dict[str, Any], str | None]:
                     break
             except Exception as exc:
                 errors.append(type(exc).__name__)
-    # For US-listed companies, supplement Yahoo's limited quote metadata with
-    # reported annual facts from the SEC's public XBRL company-facts API.
-    sec = sec_financial_metrics(key)
-    for field, value in {
-        "totalRevenue": "totalRevenue", "revenueGrowth": "revenueGrowth",
-        "profitMargins": "profitMargins", "returnOnEquity": "returnOnEquity",
-        "debtToEquity": "debtToEquity", "freeCashflow": "freeCashflow"
-    }.items():
-        if info.get(field) is None and value in sec:
-            info[field] = sec[value]
+
+    if key.endswith((".NS", ".BO")):
+        fallback = screener_financial_metrics(key)
+        for field, value in fallback.items():
+            if info.get(field) is None:
+                info[field] = value
+        if not fallback:
+            errors.append("Screener fallback unavailable")
+    else:
+        sec = sec_financial_metrics(key)
+        for field in ("totalRevenue", "revenueGrowth", "profitMargins", "returnOnEquity", "debtToEquity", "freeCashflow"):
+            if info.get(field) is None and field in sec:
+                info[field] = sec[field]
+        if not sec and ticker_base(key) in SEC_CIK_BY_TICKER:
+            errors.append("SEC fallback: " + _sec_error_cache.get(ticker_base(key), "no recognized metrics"))
+
+    error_text = ", ".join(dict.fromkeys(errors)) if errors else None
     _company_info_cache[key] = (monotonic(), info)
-    return info, (", ".join(dict.fromkeys(errors)) if errors else None)
+    _company_info_error_cache[key] = error_text
+    return info, error_text
 
 
 def company_news_items(symbol: str) -> tuple[list[dict[str, Any]], str | None]:
