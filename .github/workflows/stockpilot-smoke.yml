@@ -24,6 +24,10 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install playwright==1.55.0
           python -m playwright install --with-deps chromium
+      - name: Validate Python and JavaScript syntax
+        run: |
+          python -m py_compile main.py tests/live_smoke.py
+          node --check static/app.js
       - name: Test live production APIs and dashboard interactions
         env:
           STOCKPILOT_URL: https://stockpilot-ai-2pwy.onrender.com
