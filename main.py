@@ -660,7 +660,7 @@ def fundamentals(symbol: str = Query(..., min_length=1, max_length=30)):
             "currency": info.get("currency") or info.get("financialCurrency")
         }
         available = any(value is not None for value in keys.values())
-        note = ("Yahoo Finance company metrics; some fields may be missing or stale. Not audited by StockPilot."
+        note = ("Provider-reported company metrics with SEC, StockAnalysis or Screener fallbacks where available; fields may be missing or delayed and are not audited by StockPilot."
                 if available else
                 "Yahoo Finance temporarily withheld company fundamentals. No figures have been invented; retry later.")
         return {"symbol": key, "fundamentals": keys, "available": available,
@@ -774,7 +774,7 @@ def financial_review(symbol: str = Query(..., min_length=1, max_length=30)):
         findings.append("Data status: provider did not supply these financial metrics; no values were estimated.")
     return {"symbol": key, "findings": findings, "available": available,
             "provider_error": provider_error,
-            "note": "Rule-based snapshot of provider-reported fields, not AI analysis, audited statements or accounting advice."}
+            "note": "Rule-based snapshot of Yahoo Finance, SEC, StockAnalysis or Screener fields; not AI analysis, audited statements or accounting advice."}
 
 
 @app.get("/api/sectors")
